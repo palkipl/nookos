@@ -1,0 +1,7 @@
+[Plymouth Theme]
+Name=NookOS
+Description=Nook friendly boot splash
+ModuleName=script
+[script]
+ImageDir=/usr/share/plymouth/themes/nookos
+ScriptFile=/usr/share/plymouth/themes/nookos/nookos.script

@@ -1,0 +1,10 @@
+[Unit]
+Description=Nook Minecraft server (Paper)
+After=network.target
+[Service]
+WorkingDirectory=/opt/nookos/minecraft
+ExecStart=/usr/bin/java -Xms512M -Xmx1536M -jar server.jar nogui
+Restart=on-failure
+User=nook
+[Install]
+WantedBy=multi-user.target

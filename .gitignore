@@ -1,0 +1,7 @@
+*.iso
+*.qcow2
+*.raw
+*.img
+*.img.xz
+image-build/work/
+__pycache__/

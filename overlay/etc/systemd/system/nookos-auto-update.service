@@ -1,0 +1,7 @@
+[Unit]
+Description=NookOS background update check (GitHub)
+After=nookos-server.service network-online.target
+[Service]
+Type=oneshot
+User=nook
+ExecStart=/usr/bin/python3 /opt/nookos/scripts/nookos-auto-update.py

@@ -1,0 +1,774 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NookOS</title>
+<style>
+:root{
+  --teal:#159a9c;--teal-d:#0d7a7d;--teal-top:#2a9d9b;--cream:#fffaf0;--ink:#243b42;
+  --green:#dff3d8;--blue:#dcecfb;--yellow:#fdeec3;--pink:#fde0ec;--purple:#e7defc;--mint:#d9f2ec;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:ui-rounded,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);
+  min-height:100vh;display:flex;align-items:center;justify-content:center;padding:34px 18px;
+  background:radial-gradient(900px 500px at 20% 0%,#fdf3e3,transparent),radial-gradient(800px 500px at 90% 100%,#e2f2ee,transparent),#f3ede2}
+
+/* ---------- Nook device body (like the concept video) ---------- */
+.device{position:relative;width:min(1060px,100%);background:linear-gradient(180deg,#fffdf7,#f7efe0);
+  border-radius:56px;padding:86px 92px 44px 44px;
+  box-shadow:0 30px 70px rgba(90,70,40,.28),inset 0 2px 0 #fff,inset 0 -8px 18px rgba(160,130,80,.15)}
+.device::before{content:"";position:absolute;inset:0 0 auto 0;height:74px;border-radius:56px 56px 30px 30px;
+  background:linear-gradient(180deg,#35aaa6,#1f8f8d);box-shadow:inset 0 3px 0 rgba(255,255,255,.45),inset 0 -6px 12px rgba(0,60,60,.18)}
+.handle{position:absolute;top:-34px;left:50%;transform:translateX(-50%);width:270px;height:64px;
+  border:16px solid #8b8f8c;border-bottom:0;border-radius:150px 150px 0 0;opacity:.9}
+.speaker{position:absolute;top:46%;width:34px;height:110px;opacity:.35;
+  background-image:radial-gradient(circle,#7a6a55 2.2px,transparent 2.6px);background-size:11px 11px}
+.speaker.l{left:14px}.speaker.r{right:14px;top:64%}
+#power{position:absolute;right:22px;top:42%;width:58px;height:58px;border-radius:50%;border:0;cursor:pointer;
+  background:radial-gradient(circle at 35% 30%,#4fc0bb,#178f8d);color:#eafffd;font-size:27px;
+  box-shadow:0 6px 16px rgba(10,90,90,.4),inset 0 2px 3px rgba(255,255,255,.6);transition:transform .12s}
+#power:hover{transform:scale(1.06)}#power:active{transform:scale(.96)}
+
+/* ---------- Screen ---------- */
+.screen{position:relative;overflow:hidden;border-radius:30px;border:10px solid #20262a;
+  background:var(--cream);aspect-ratio:16/10.4;box-shadow:inset 0 0 0 2px #0006,0 4px 18px rgba(0,0,0,.25)}
+.blob{position:absolute;border-radius:50%;filter:blur(2px);pointer-events:none}
+.b1{width:46%;height:62%;right:-8%;top:-16%;background:#bfe8e2;opacity:.85}
+.b2{width:38%;height:54%;right:16%;bottom:-24%;background:#ffd9b8;opacity:.9}
+.b3{width:30%;height:44%;left:26%;bottom:-18%;background:#cdeffd;opacity:.8}
+.b4{width:24%;height:36%;left:-6%;top:26%;background:#ffe9a8;opacity:.75}
+.b5{width:20%;height:30%;right:38%;top:-10%;background:#ffd3e2;opacity:.7}
+.ui{position:relative;z-index:2;height:100%;display:flex;flex-direction:column;padding:18px 26px 14px}
+.topbar{display:flex;justify-content:space-between;align-items:center;font-size:13.5px;font-weight:600;color:#48636b}
+.topbar .dot{color:#22b573}
+.topbar .right{display:flex;gap:10px;align-items:center}
+h1{font-size:clamp(28px,4.4vw,44px);margin:10px 0 2px;letter-spacing:-.5px}
+.sub{margin:0 0 14px;color:#5b737c;font-size:clamp(14px,1.8vw,17px)}
+.home{flex:1;display:grid;grid-template-columns:1fr 168px;gap:20px;min-height:0}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);grid-auto-rows:1fr;gap:14px}
+.tile{border:0;border-radius:24px;padding:16px 16px 12px;text-align:left;cursor:pointer;font-family:inherit;color:var(--ink);
+  box-shadow:0 6px 16px rgba(90,80,50,.12),inset 0 2px 0 rgba(255,255,255,.7);transition:transform .14s;
+  display:flex;flex-direction:column;justify-content:center;gap:2px}
+.tile:hover{transform:translateY(-3px) scale(1.015)}
+.tile .icon{font-size:clamp(28px,4vw,42px);line-height:1.1}
+.tile h2{margin:4px 0 1px;font-size:clamp(16px,2.2vw,21px)}
+.tile p{margin:0;font-size:13px;color:#5b737c}
+.t-green{background:var(--green)}.t-blue{background:var(--blue)}.t-yellow{background:var(--yellow)}
+.t-pink{background:var(--pink)}.t-purple{background:var(--purple)}.t-mint{background:var(--mint)}
+.side{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
+.ring{position:relative;width:150px;height:150px}
+.ring svg{transform:rotate(-90deg)}
+.ring .num{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.ring .num b{font-size:29px}.ring .num span{font-size:12.5px;color:#5b737c}
+.online{background:#ffffffcc;border-radius:999px;padding:7px 16px;font-weight:700;font-size:14px;
+  box-shadow:0 4px 12px rgba(90,80,50,.14)}
+.online .dot{color:#22b573}
+.dock{margin:14px auto 0;display:flex;gap:10px;background:#ffffffb8;border-radius:24px;padding:9px 14px;
+  box-shadow:0 8px 20px rgba(90,80,50,.16);backdrop-filter:blur(4px)}
+.dock button{width:46px;height:46px;border:0;border-radius:15px;font-size:23px;cursor:pointer;
+  box-shadow:inset 0 2px 0 rgba(255,255,255,.75),0 3px 8px rgba(90,80,50,.15);transition:transform .12s}
+.dock button:hover{transform:translateY(-3px)}
+
+/* ---------- Panels (app screens over the home screen) ---------- */
+.panel{position:absolute;inset:0;z-index:5;display:none;overflow:auto;padding:20px 28px 28px;
+  background:linear-gradient(160deg,rgba(255,250,240,.97),rgba(240,249,246,.97))}
+.panel.show{display:block;animation:pop .22s ease}
+@keyframes pop{from{opacity:0;transform:scale(.985)}to{opacity:1;transform:none}}
+.panel h2{font-size:30px;margin:2px 0 8px}
+.panel .back{border:0;background:#fff;border-radius:999px;padding:9px 18px;font-weight:700;font-size:15px;
+  cursor:pointer;box-shadow:0 4px 12px rgba(90,80,50,.16);font-family:inherit;margin-bottom:12px}
+.card{background:#fff;border-radius:24px;padding:18px 20px;box-shadow:0 8px 20px rgba(90,80,50,.12);margin-top:14px}
+button.action{background:var(--teal-d);color:#fff;border:0;border-radius:999px;padding:12px 22px;font-size:16.5px;
+  font-weight:700;cursor:pointer;margin:8px 8px 0 0;font-family:inherit;box-shadow:0 5px 14px rgba(13,122,125,.3)}
+button.action.alt{background:#fff;color:var(--ink);box-shadow:0 4px 12px rgba(90,80,50,.16)}
+button.action:disabled{opacity:.55;cursor:default}
+input,textarea{width:100%;font-size:16.5px;padding:12px 14px;border:2px solid #d8e6e2;border-radius:16px;
+  margin-top:10px;font-family:inherit;background:#fff}
+.pill{display:inline-block;background:#eef7f4;border-radius:999px;padding:6px 14px;font-weight:600;margin:5px 5px 0 0}
+.bar{height:16px;background:#e9f0ec;border-radius:999px;overflow:hidden}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,#35aaa6,#22b573);width:0%}
+.photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:12px;margin-top:14px}
+.photo{height:104px;border-radius:20px;display:flex;align-items:center;justify-content:center;font-size:46px;
+  box-shadow:0 6px 14px rgba(90,80,50,.14)}
+.chat{background:#f2f8f6;border-radius:18px;padding:14px 18px;margin-top:12px;white-space:pre-wrap;line-height:1.45}
+.wifi-btn{background:#fff;border:2px solid #d8e6e2;border-radius:16px;padding:11px 15px;font-size:15.5px;
+  cursor:pointer;margin:6px 6px 0 0;font-family:inherit}
+.wifi-btn.picked{border-color:var(--teal-d);background:#dcf2ef;font-weight:700}
+.spin{display:inline-block;animation:sp 1s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}
+.setup-dots{display:flex;gap:9px;justify-content:center;margin:16px 0 4px}
+.setup-dots i{width:13px;height:13px;border-radius:50%;background:#cfe3de;transition:all .3s}
+.setup-dots i.on{background:var(--teal-d);transform:scale(1.3)}
+.setup-card{animation:setupIn .45s cubic-bezier(.2,1.4,.4,1)}
+@keyframes setupIn{from{opacity:0;transform:translateY(26px) scale(.97)}to{opacity:1;transform:none}}
+.setup-face{font-size:84px;text-align:center;animation:br 3s ease-in-out infinite}
+.note{text-align:center;color:#7d8f96;font-size:12.5px;margin-top:16px}
+
+/* Website Builder like the video */
+.builder{display:grid;grid-template-columns:150px 1fr;gap:16px;margin-top:12px}
+.tools{display:flex;flex-direction:column;gap:10px}
+.tools button{border:0;background:#fff;border-radius:16px;padding:13px 14px;text-align:left;font-size:15.5px;
+  font-weight:600;cursor:pointer;font-family:inherit;box-shadow:0 4px 12px rgba(90,80,50,.13)}
+.tools button:hover{background:#eef7f4}
+.site-card{background:#fff;border-radius:22px;overflow:hidden;box-shadow:0 10px 26px rgba(90,80,50,.18);text-align:center}
+.site-card .pad{padding:18px 20px 8px}
+.site-card h3{margin:0 0 3px;font-size:24px}
+.site-card .tag{margin:0;color:#5b737c}
+.dog-scene{margin-top:12px;background:linear-gradient(180deg,#bfe6fb 55%,#9ed98a 55%);padding:16px 0 8px}
+.site-btn{display:inline-block;background:#ff8a5c;color:#fff;border-radius:999px;padding:9px 22px;font-weight:700;margin:12px 0 18px}
+
+/* ---------- Idle / sleepy face (video frame 1) ---------- */
+#idle{position:absolute;inset:0;z-index:8;display:none;cursor:pointer;background:var(--cream)}
+#idle.show{display:block}
+#idle .facewrap{position:relative;z-index:2;height:100%;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:6px}
+#idle .hint{color:#7d8f96;font-weight:600;font-size:15px}
+.breathe{animation:br 3.6s ease-in-out infinite;transform-origin:center}
+@keyframes br{0%,100%{transform:scale(1)}50%{transform:scale(1.035)}}
+
+@media(max-width:820px){
+  body{padding:0}
+  .device{border-radius:0;padding:0;box-shadow:none;background:none}
+  .device::before,.handle,.speaker{display:none}
+  #power{position:fixed;right:16px;bottom:16px;top:auto;z-index:20;width:54px;height:54px}
+  .screen{border:0;border-radius:0;aspect-ratio:auto;height:100dvh}
+  .home{grid-template-columns:1fr}
+  .side{flex-direction:row;justify-content:center}
+  .ring{width:104px;height:104px}.ring svg{width:104px;height:104px}.ring .num b{font-size:21px}
+  .tiles{grid-template-columns:repeat(2,1fr)}
+  .dock button{width:42px;height:42px;font-size:21px}
+  .builder{grid-template-columns:1fr}
+  .tools{flex-direction:row;flex-wrap:wrap}
+}
+
+/* --- NookOS real screen: full-screen, no device frame --- */
+body{padding:0;background:var(--cream)}
+.device{width:100%;border-radius:0;padding:0;box-shadow:none;background:none}
+.device::before,.handle,.speaker{display:none}
+#power{position:fixed;right:18px;bottom:18px;top:auto;z-index:30;width:54px;height:54px;opacity:.92}
+.screen{border:0;border-radius:0;aspect-ratio:auto;height:100dvh;width:100vw;box-shadow:none}
+</style></head><body>
+
+<div class="device">
+  <div class="handle"></div>
+  <div class="speaker l"></div><div class="speaker r"></div>
+  <button id="power" title="Sleep / wake" onclick="toggleIdle()">⏻</button>
+
+  <div class="screen" id="screen">
+    <div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
+    <div class="blob b4"></div><div class="blob b5"></div>
+
+    <div class="ui">
+      <div class="topbar">
+        <div>🏠 My Home Server · <span class="dot">●</span> Online</div>
+        <div class="right"><span id="clock">--:--</span><span id="top-wifi">📶</span><span>🔋</span></div>
+      </div>
+      <h1 id="greeting">Hi there! 👋</h1><div id="update-banner" style="display:none;background:#0d7a7d;color:#fff;border-radius:16px;padding:12px 16px;font-weight:700;margin:8px 0"></div>
+      <p class="sub">Your home server is on and ready.</p>
+
+      <div class="home">
+        <main class="tiles">
+          <button class="tile t-green" onclick="show('minecraft')"><div class="icon">🧱</div><h2>Minecraft World</h2><p>Play &amp; build</p></button>
+          <button class="tile t-blue" onclick="show('website')"><div class="icon">&lt;/&gt;</div><h2>Website</h2><p>Build your page</p></button>
+          <button class="tile t-yellow" onclick="show('files');loadFiles()"><div class="icon">📁</div><h2>Files</h2><p>12 items</p></button>
+          <button class="tile t-pink" onclick="show('photos');loadPhotos()"><div class="icon">🖼️</div><h2>AI Photos</h2><p>Ask anything</p></button>
+          <button class="tile t-purple" onclick="show('ai')"><div class="icon">✨</div><h2>AI Helper</h2><p>Ask anything</p></button>
+          <button class="tile t-mint" onclick="show('network');loadNetwork()"><div class="icon">📶</div><h2>Network</h2><p>Wi-Fi setup</p></button>
+        <div id="custom-tiles" style="display:contents"></div></main>
+
+        <aside class="side">
+          <div class="ring">
+            <svg width="150" height="150" viewBox="0 0 150 150">
+              <circle cx="75" cy="75" r="64" fill="#ffffff90" stroke="#e3ece8" stroke-width="13"/>
+              <circle id="ring-arc" cx="75" cy="75" r="64" fill="none" stroke="#159a9c" stroke-width="13"
+                stroke-linecap="round" stroke-dasharray="402" stroke-dashoffset="402"/>
+            </svg>
+            <div class="num"><b>256 GB</b><span id="ring-free">182 GB free</span><span>🗄️</span></div>
+          </div>
+          <div class="online"><span class="dot">●</span> Online</div>
+        </aside>
+      </div>
+
+      <nav class="dock">
+        <button style="background:#cdeffd" title="Home" onclick="goHome()">🏠</button>
+        <button style="background:#dff3d8" title="My Apps" onclick="show('apps');loadApps()">▦</button>
+        <button style="background:#dcecfb" title="AI Helper" onclick="show('ai')">💬</button>
+        <button style="background:#fdeec3" title="Files" onclick="show('files');loadFiles()">📁</button>
+        <button style="background:#fde0ec" title="AI Photos" onclick="show('photos');loadPhotos()">📷</button>
+        <button style="background:#e7defc" title="AI Helper" onclick="show('ai')">✨</button>
+        <button style="background:#d9f2ec" title="Network" onclick="show('network');loadNetwork()">📶</button>
+        <button style="background:#ffe3d3" title="Parents" onclick="openParents()">🛡️</button>
+        <button style="background:#e8e8e8" title="Settings" onclick="show('settings');loadSettings()">⚙️</button>
+      </nav>
+    </div>
+
+    <!-- Minecraft -->
+    <section class="panel" id="p-minecraft">
+      <button class="back" onclick="goHome()">‹ Home</button>
+      <h2>🧱 Minecraft World</h2>
+      <div class="card"><p id="mc-status" style="margin-top:0">Checking…</p>
+      <p>Friends join at <b>nook.local</b> (port 25565) once the server is installed and a parent approves them.</p>
+      <button class="action" id="mc-btn" onclick="toggleMinecraft()">Start my world</button>
+      <button class="action alt" onclick="inviteCode()">Make an invite code</button>
+      <p id="mc-extra"></p></div>
+    </section>
+
+    <!-- Website Builder, like the video -->
+    <section class="panel" id="p-website">
+      <button class="back" onclick="goHome()">‹ Home</button>
+      <h2>🌐 Website Builder</h2>
+      <p style="margin:0">Your site: <b id="site-address">nook.local:8080/site/</b></p>
+      <div class="builder">
+        <div class="tools">
+          <button onclick="addBlock('heading')">T&nbsp; Heading</button>
+          <button onclick="addBlock('text')">☰&nbsp; Text</button>
+          <button onclick="addBlock('photo')">🖼️&nbsp; Photo</button>
+          <button onclick="addBlock('button')">▭&nbsp; Button</button>
+        </div>
+        <div class="site-card">
+          <div class="pad">
+            <h3 id="site-title">My Dog Buddy</h3>
+            <p class="tag" id="site-preview-text">A page about my best friend</p>
+          </div>
+          <div class="dog-scene" id="dog-scene">
+            <svg width="150" height="118" viewBox="0 0 150 118" aria-label="Buddy the dog">
+              <ellipse cx="38" cy="34" rx="15" ry="24" fill="#b07a45" transform="rotate(18 38 34)"/>
+              <ellipse cx="112" cy="34" rx="15" ry="24" fill="#b07a45" transform="rotate(-18 112 34)"/>
+              <circle cx="75" cy="52" r="38" fill="#e0aa6e"/>
+              <ellipse cx="75" cy="70" rx="19" ry="14" fill="#f6ddba"/>
+              <circle cx="60" cy="46" r="5" fill="#333"/><circle cx="90" cy="46" r="5" fill="#333"/>
+              <ellipse cx="75" cy="63" rx="7" ry="5.5" fill="#333"/>
+              <path d="M75 68 q0 8 -9 8 M75 68 q0 8 9 8" stroke="#8a5a30" stroke-width="3" fill="none" stroke-linecap="round"/>
+              <ellipse cx="75" cy="84" rx="7" ry="9" fill="#ff9db0"/>
+              <circle cx="47" cy="62" r="7" fill="#ffb3a0" opacity=".8"/><circle cx="103" cy="62" r="7" fill="#ffb3a0" opacity=".8"/>
+              <ellipse cx="75" cy="112" rx="30" ry="9" fill="#e0aa6e"/>
+            </svg>
+          </div>
+          <div id="site-blocks"></div>
+          <span class="site-btn" id="site-btn" style="display:none">Say hi to Buddy! 🐾</span>
+        </div>
+      </div>
+      <div class="card">
+        <textarea id="site-text" rows="2" placeholder="Write something for your page…"></textarea>
+        <button class="action" onclick="saveSite()">Publish to my site</button>
+        <button class="action alt" onclick="aiMakeSite()">✨ AI, make my website</button><span id="site-msg"></span>
+        <h3>Your site name</h3><p>Pick your address: <b>nook.luminoai.pro/s/</b><span id="site-name-preview">yourname</span></p>
+        <input autocomplete="off" autocapitalize="off" spellcheck="false" id="site-name" placeholder="yourname" oninput="document.getElementById('site-name-preview').textContent=this.value.toLowerCase().replace(/[^a-z0-9-]/g,'')||'yourname'">
+        <button class="action alt" onclick="saveSiteName()">Save my site name</button><span id="site-name-msg"></span>
+        <h3>📸 Add photos</h3><p>On a phone on the same Wi-Fi, open <b>nook.local:8080/upload</b> and pick a photo — it appears here and in AI Photos. Or add one right here:</p>
+        <input autocomplete="off" autocapitalize="off" spellcheck="false" type="file" accept="image/*" id="photo-file" onchange="uploadPhoto(this)"><span id="photo-msg"></span>
+        <div class="photos" id="builder-photos"></div>
+      </div>
+    </section>
+
+    <!-- Files & AI Photos -->
+    <section class="panel" id="p-files">
+      <button class="back" onclick="goHome()">‹ Home</button>
+      <h2>📁 Files &amp; AI Photos</h2>
+      <div class="card"><p id="storage-text" style="margin-top:0">Checking…</p>
+      <div class="bar"><i id="storage-bar"></i></div>
+      <div id="file-list"><p>Loading your files…</p></div><input autocomplete="off" autocapitalize="off" spellcheck="false" id="file-name" placeholder="New note name"><textarea id="file-text" rows="2" placeholder="Write your note…"></textarea><button class="action" onclick="createFile()">Save note</button><span id="file-msg"></span></div>
+      <div class="photos">
+        <div class="photo" style="background:linear-gradient(140deg,#ffe29a,#ffb03a)">🌅</div>
+        <div class="photo" style="background:linear-gradient(140deg,#a8e6cf,#22b573)">🌲</div>
+        <div class="photo" style="background:linear-gradient(140deg,#a8d8ff,#5b8df0)">🌊</div>
+        <div class="photo" style="background:linear-gradient(140deg,#ffc3c3,#ff6b5e)">🎈</div>
+        <div class="photo" style="background:linear-gradient(140deg,#e3c8ff,#8b6ff0)">🚀</div>
+        <div class="photo" style="background:linear-gradient(140deg,#fff3b0,#ffc94d)">🐶</div>
+      </div>
+    </section>
+
+    <!-- AI Helper -->
+    <section class="panel" id="p-ai">
+      <button class="back" onclick="goHome()">‹ Home</button>
+      <h2>✨ AI Helper</h2>
+      <div class="card"><p id="ai-status" style="margin-top:0">Checking local AI…</p>
+      <input autocomplete="off" autocapitalize="off" spellcheck="false" id="ai-q" placeholder="Ask me to make a website about…">
+      <button class="action" onclick="askAI()">Ask</button><button class="action alt" onclick="createAppFromAI()">✨ Make this into an app</button>
+      <div class="chat" id="ai-a" style="display:none"></div></div>
+    </section>
+
+    <!-- Network -->
+    <section class="panel" id="p-network">
+      <button class="back" onclick="goHome()">‹ Home</button>
+      <h2>📶 Network</h2>
+      <div class="card"><p id="net-status" style="margin-top:0">Checking…</p>
+      <button class="action alt" onclick="rescanWifi()">Look for Wi-Fi again</button>
+      <div id="wifi-list"></div>
+      <input autocomplete="off" autocapitalize="off" spellcheck="false" id="wifi-ssid" placeholder="Wi-Fi name (tap one above)">
+      <input autocomplete="off" autocapitalize="off" spellcheck="false" id="wifi-pass" type="password" placeholder="Wi-Fi password">
+      <button class="action" id="net-connect-btn" onclick="connectWifi()">Connect</button><span id="net-msg"></span>
+      <p>Plugged in with a cable? Nook connects by itself — nothing to set up.</p></div>
+    </section>
+
+    <!-- Parents -->
+    <section class="panel" id="p-parents">
+      <button class="back" onclick="goHome()">‹ Home</button>
+      <h2>🛡️ Parents</h2>
+      <div class="card">
+      <div id="pin-gate"><p style="margin-top:0">Enter the parent PIN to change these.</p><input autocomplete="off" autocapitalize="off" spellcheck="false" id="pin-input" type="password" inputmode="numeric" placeholder="Parent PIN"><button class="action" onclick="verifyPin()">Unlock</button><span id="pin-msg"></span></div><div id="parents-body" style="display:none">
+      <label>Bedtime <input autocomplete="off" autocapitalize="off" spellcheck="false" id="bedtime-time" type="time" value="20:00" style="width:auto"></label> <label>Wake <input autocomplete="off" autocapitalize="off" spellcheck="false" id="bedtime-wake" type="time" value="07:00" style="width:auto"></label><br><button class="action" onclick="saveBedtime(true)">🌙 Bedtime on</button>
+      <button class="action alt" onclick="saveBedtime(false)">☀️ Bedtime off</button>
+      <p id="bedtime-msg"></p>
+      <h3>Approved visitors</h3>
+      <p id="visitors"><span class="pill">Grandma ✅</span><span class="pill">Best friend ✅</span></p>
+      <input autocomplete="off" autocapitalize="off" spellcheck="false" id="visitor-name" placeholder="Name of a visitor to approve">
+      <button class="action" onclick="addVisitor()">Approve visitor</button><h3>Change parent PIN</h3><input autocomplete="off" autocapitalize="off" spellcheck="false" id="pin-new" type="password" inputmode="numeric" placeholder="New PIN (4-8 numbers)"><button class="action" onclick="changePin()">Save PIN</button><span id="pin-change-msg"></span></div></div>
+      <p class="note">NookOS · your own little corner of the internet<br>
+      NookOS dashboard — network, Minecraft and AI run right here on your Nook.</p>
+    </section>
+
+    
+    <section class="panel" id="p-photos"><button class="back" onclick="goHome()">‹ Home</button>
+      <h2>🖼️ AI Photos</h2><div class="card"><p style="margin-top:0">Tap a picture to make it big. Ask AI Helper to make a drawing app too!</p>
+      <p>📱 Send photos from a phone: open <b>nook.local:8080/upload</b> on the same Wi-Fi.</p><div class="photos" id="photo-grid"></div><div id="photo-big" style="font-size:120px;text-align:center;margin-top:14px"></div></div></section>
+
+    <section class="panel" id="p-apps"><button class="back" onclick="goHome()">‹ Home</button>
+      <h2>▦ My Apps</h2><div class="card"><p style="margin-top:0">Apps you made with AI Helper live here and on your home screen.</p>
+      <input autocomplete="off" autocapitalize="off" spellcheck="false" id="app-prompt" placeholder="Make me a game about…"><button class="action" onclick="createApp()">✨ Create my app</button><span id="app-msg"></span>
+      <div id="app-list" style="margin-top:12px"></div></div></section>
+
+    <section class="panel" id="p-appview"><button class="back" onclick="show('apps');loadApps()">‹ My Apps</button>
+      <h2 id="appview-title">My App</h2><iframe id="app-frame" sandbox="allow-scripts" style="width:100%;height:62vh;border:0;border-radius:22px;background:#fff"></iframe>
+      <br><button class="action alt" onclick="deleteCurrentApp()">🗑️ Delete this app</button></section>
+
+    <section class="panel" id="p-settings"><button class="back" onclick="goHome()">‹ Home</button>
+      <h2>⚙️ Settings</h2>
+      <div class="card"><h3 style="margin-top:0">About this Nook</h3><p id="about-text">Checking…</p>
+      <label>Kid name <input autocomplete="off" autocapitalize="off" spellcheck="false" id="settings-name" placeholder="Name"></label>
+      <button class="action" onclick="saveSettings()">Save name</button><span id="settings-msg"></span></div>
+      <div class="card"><h3 style="margin-top:0">Network</h3><p id="settings-net">Checking…</p>
+      <button class="action alt" onclick="show('network');loadNetwork()">📶 Wi-Fi setup</button></div>
+      <div class="card"><h3 style="margin-top:0">Updates</h3><p id="update-text">Nook checks for updates by itself.</p>
+      <button class="action" onclick="checkUpdate(true)">Check for updates</button>
+      <button class="action alt" id="update-apply-btn" style="display:none" onclick="applyUpdate()">⬇️ Update and restart</button></div>
+      <div class="card"><h3 style="margin-top:0">Power</h3>
+      <button class="action alt" onclick="sleep()">🌙 Sleep screen</button>
+      <button class="action" onclick="restartNook()">🔄 Restart Nook</button><span id="power-msg"></span>
+      <p>Restart and updates ask for the parent PIN.</p></div></section>
+
+    <section class="panel" id="p-setup"><h2>👋 Welcome to Nook!</h2>
+      <div class="setup-dots" id="setup-dots"><i class="on"></i><i></i><i></i><i></i></div>
+      <div class="card setup-card" id="setup-step1"><div class="setup-face">🏠</div>
+      <p style="text-align:center;font-size:19px">Your own little corner of the internet.<br>Let’s set it up together — it takes one minute.</p>
+      <div style="text-align:center"><button class="action" onclick="setupNext(2)">Start ›</button></div></div>
+      <div class="card setup-card" id="setup-step2" style="display:none"><p style="margin-top:0;font-size:19px">😊 Who is this Nook for?</p>
+      <input id="setup-name" placeholder="Kid’s name" autocomplete="off">
+      <button class="action alt" onclick="setupNext(1)">‹ Back</button><button class="action" onclick="setupNext(3)">Next ›</button></div>
+      <div class="card setup-card" id="setup-step3" style="display:none"><p style="margin-top:0">👨‍👩‍👧 Grown-ups: choose a parent PIN (4-8 numbers). You’ll use it for Parents, Settings and updates.</p>
+      <input autocomplete="off" autocapitalize="off" spellcheck="false" id="setup-pin" type="password" inputmode="numeric" placeholder="Parent PIN">
+      <input autocomplete="off" autocapitalize="off" spellcheck="false" id="setup-pin2" type="password" inputmode="numeric" placeholder="Type it again">
+      <button class="action alt" onclick="setupNext(2)">‹ Back</button><button class="action" onclick="setupNext(4)">Next ›</button><span id="setup-msg"></span></div>
+      <div class="card setup-card" id="setup-step4" style="display:none"><p style="margin-top:0">📶 Wi-Fi: plugged in with a cable? You’re already connected. Or tap Wi-Fi setup after this — you can skip for now.</p>
+      <button class="action alt" onclick="setupNext(3)">‹ Back</button><button class="action" onclick="finishSetup()">🎉 Finish setup</button><span id="setup-msg3"></span></div></section>
+
+    <!-- Idle sleepy face -->
+    <div id="idle" onclick="wake()">
+      <div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
+      <div class="blob b4"></div><div class="blob b5"></div>
+      <div class="facewrap">
+        <svg class="breathe" width="340" height="240" viewBox="0 0 340 240" aria-label="Sleepy Nook face">
+          <path d="M70 92 q26 20 52 0" stroke="#2e6f74" stroke-width="11" fill="none" stroke-linecap="round"/>
+          <path d="M218 92 q26 20 52 0" stroke="#2e6f74" stroke-width="11" fill="none" stroke-linecap="round"/>
+          <path d="M128 150 q42 34 84 0" stroke="#2e6f74" stroke-width="11" fill="none" stroke-linecap="round"/>
+          <ellipse cx="72" cy="140" rx="30" ry="17" fill="#ffb3a0" opacity=".65"/>
+          <ellipse cx="268" cy="140" rx="30" ry="17" fill="#ffb3a0" opacity=".65"/>
+        </svg>
+        <div class="hint">Tap to wake up</div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+/* NookOS dashboard (video look), wired to the real /api/* endpoints.
+   Simulation data is only a fallback if the API is unreachable. */
+var sim = {
+  storage_used_gb: 74, storage_total_gb: 256,
+  minecraft_installed: true, minecraft_running: false, ollama: true,
+  network: { connected_ssid: null, ip: null, wifi: [
+    {ssid:"HomeWiFi", signal:92}, {ssid:"HomeWiFi-5G", signal:85},
+    {ssid:"NeighborNet", signal:61}, {ssid:"CoffeeShopGuest", signal:44} ] }
+};
+var mcRunning = false, mcInstalled = false;
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function show(id){document.querySelectorAll('.panel').forEach(function(p){p.classList.remove('show');});
+  document.getElementById('p-'+id).classList.add('show');poke();}
+function goHome(){document.querySelectorAll('.panel').forEach(function(p){p.classList.remove('show');});poke();}
+function tick(){document.getElementById('clock').textContent=new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});}
+tick();setInterval(tick,10000);
+
+/* --- idle face / sleep button --- */
+var idleTimer=null;
+function poke(){clearTimeout(idleTimer);idleTimer=setTimeout(sleep,180000);}
+function sleep(){document.getElementById('idle').classList.add('show');}
+function wake(){document.getElementById('idle').classList.remove('show');poke();}
+function toggleIdle(){
+  var idle=document.getElementById('idle');
+  if(idle.classList.contains('show')){wake();}else{sleep();}
+}
+document.addEventListener('pointerdown',function(){
+  if(!document.getElementById('idle').classList.contains('show'))poke();
+});
+poke();
+
+/* --- /api/status --- */
+function renderStatus(s){
+  if(s.kid_name)document.getElementById('greeting').textContent='Hi '+s.kid_name+'! 👋';
+  if(s.setup_done===false)show('setup');
+  if(s.visitors)renderVisitors(s.visitors);
+  if(s.apps)renderApps(s.apps);
+  if(s.bedtime){var bt=document.getElementById('bedtime-time'),bw=document.getElementById('bedtime-wake');
+    if(bt&&s.bedtime.time)bt.value=s.bedtime.time; if(bw&&s.bedtime.wake)bw.value=s.bedtime.wake;}
+  if(s.bedtime_active)sleep();
+  if(s.site_name){document.getElementById('site-address').textContent='nook.luminoai.pro/s/'+s.site_name;var sn=document.getElementById('site-name');if(sn&&!sn.value)sn.value=s.site_name;}
+  var used=s.storage_used_gb,total=s.storage_total_gb,free=Math.max(0,Math.round((total-used)*10)/10);
+  var pct=total?Math.round(used*100/total):0;
+  document.getElementById('storage-text').textContent=used+' GB used of '+total+' GB on this Nook · '+free+' GB free';
+  document.getElementById('storage-bar').style.width=pct+'%';
+  document.getElementById('ring-free').textContent=free+' GB free';
+  document.querySelector('.ring .num b').textContent=Math.round(total)+' GB';
+  document.getElementById('ring-arc').style.strokeDashoffset=Math.round(402*(1-(total?used/total:0)));
+  mcInstalled=!!s.minecraft_installed; mcRunning=!!s.minecraft_running;
+  document.getElementById('mc-status').textContent = mcRunning
+    ? '✅ Your world is live! Friends can join at nook.local (port 25565).'
+    : (mcInstalled ? 'Minecraft server installed. Tap Start my world!'
+                   : 'Minecraft is not installed yet — a parent can install it from the Parents setup (install-minecraft script).');
+  document.getElementById('mc-btn').textContent = mcRunning ? 'Stop my world' : 'Start my world';
+  document.getElementById('ai-status').textContent=s.ollama
+    ? 'Local AI is running on this Nook.'
+    : 'Local AI is not installed yet — a parent can run the Ollama install script.';
+}
+function loadStatus(){
+  fetch('/api/status').then(function(r){return r.json();}).then(renderStatus)
+    .catch(function(){renderStatus(sim);});
+}
+loadStatus(); setInterval(loadStatus,30000);
+setTimeout(function(){checkUpdate(false);},4000); setInterval(function(){checkUpdate(false);},6*3600*1000);
+
+/* --- Minecraft: /api/minecraft --- */
+function toggleMinecraft(){
+  var btn=document.getElementById('mc-btn'), st=document.getElementById('mc-status');
+  btn.disabled=true;
+  st.innerHTML='<span class="spin">⛏️</span> '+(mcRunning?'Saving and stopping…':'Starting your world…');
+  fetch('/api/minecraft',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action:mcRunning?'stop':'start'})})
+    .then(function(r){return r.json();})
+    .then(function(d){
+      btn.disabled=false;
+      if(d.error){st.textContent=d.error;return;}
+      mcRunning=!!d.running;
+      btn.textContent=mcRunning?'Stop my world':'Start my world';
+      st.textContent=mcRunning
+        ? '✅ Your world is live! Friends can join at nook.local (port 25565).'
+        : 'World saved and stopped. See you next time! 👋';
+    })
+    .catch(function(){ /* API unreachable: simulation fallback */
+      setTimeout(function(){
+        btn.disabled=false; mcRunning=!mcRunning;
+        btn.textContent=mcRunning?'Stop my world':'Start my world';
+        st.textContent=mcRunning?'✅ Your world is live! (demo mode)':'World saved and stopped. 👋';
+      },900);
+    });
+}
+function inviteCode(){
+  var code='NOOK-'+Math.random().toString(36).slice(2,6).toUpperCase();
+  document.getElementById('mc-extra').innerHTML='Invite code for a friend: <b>'+code+'</b> — a parent approves them before they can join.';
+}
+
+/* --- Website Builder: /api/site --- */
+function addBlock(kind){
+  var box=document.getElementById('site-blocks'), el=document.createElement('div');
+  if(kind==='heading'){el.innerHTML='<h3 style="margin:12px 0 2px">A new heading ✨</h3>';}
+  else if(kind==='text'){el.innerHTML='<p style="margin:8px 24px;color:#5b737c">Buddy loves chasing tennis balls and napping in the sun.</p>';}
+  else if(kind==='photo'){el.innerHTML='<div style="font-size:52px;margin:8px 0">🌳🐕🎾</div>';}
+  else if(kind==='button'){document.getElementById('site-btn').style.display='inline-block';poke();return;}
+  box.appendChild(el);poke();
+}
+function saveSite(){
+  var text=document.getElementById('site-text').value.trim();
+  if(!text){document.getElementById('site-msg').textContent=' Write something first!';return;}
+  document.getElementById('site-msg').textContent=' Publishing…';
+  fetch('/api/site',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({text:text})})
+    .then(function(r){return r.json();})
+    .then(function(){
+      document.getElementById('site-preview-text').textContent=text;
+      document.getElementById('site-msg').textContent=' Published! 🎉';
+    })
+    .catch(function(){
+      document.getElementById('site-preview-text').textContent=text;
+      document.getElementById('site-msg').textContent=' Published! 🎉 (demo mode)';
+    });
+}
+
+/* --- AI Helper: /api/ai --- */
+function askAI(){
+  var q=document.getElementById('ai-q').value.trim(), box=document.getElementById('ai-a');
+  box.style.display='block';
+  if(!q){box.textContent='Ask me something — like “make a website about my dog”!';return;}
+  box.innerHTML='<span class="spin">✨</span> Thinking…';
+  fetch('/api/ai',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({prompt:q})})
+    .then(function(r){return r.json();})
+    .then(function(d){box.textContent=d.reply||d.error||'Hmm, no answer. Try again!';if(d.app)loadApps();})
+    .catch(function(){
+      var topic=q.replace(/^(please\s+)?(make|build|create)\s+(me\s+)?(a\s+)?(website|page|app)\s+(about\s+)?/i,'').replace(/\?+$/,'')||'your idea';
+      box.textContent='Here’s a start for “'+topic+'”! 🎉\n\n• A big title at the top\n• Your favorite picture\n• Three fun facts\n\nTap Website and press Publish when you like it. (Demo reply — AI unreachable.)';
+    });
+}
+
+/* --- Network: /api/network* --- */
+function renderNetworkData(n){
+  var st=document.getElementById('net-status'), list=document.getElementById('wifi-list');
+  if(n.available===false){
+    st.textContent='Network setup is not available on this Nook yet.';
+    list.innerHTML=''; return;
+  }
+  var conn=(n.devices||[]).filter(function(d){return d.state.indexOf('connected')===0;})[0];
+  st.innerHTML=conn
+    ? '✅ Connected: '+(conn.type==='wifi'?'Wi-Fi '+esc(conn.connection):'Cable')+(conn.ip?' · '+esc(conn.ip):'')
+    : 'Not connected yet. Pick your Wi-Fi below.';
+  list.innerHTML=(n.wifi||[]).map(function(w){
+    return '<button class="wifi-btn'+(w.connected?' picked':'')+'" data-ssid="'+esc(w.ssid)+'" onclick="pickWifi(this.dataset.ssid)">📶 '+esc(w.ssid)+' · '+w.signal+'%'+(w.connected?' · connected':'')+'</button>';
+  }).join('') || '<p>No Wi-Fi networks found. Cable connects by itself.</p>';
+}
+function renderSimNetwork(){
+  var n=sim.network;
+  renderNetworkData({available:true,
+    devices:n.connected_ssid?[{type:'wifi',state:'connected',connection:n.connected_ssid,ip:n.ip}]:[],
+    wifi:n.wifi.map(function(w){return {ssid:w.ssid,signal:w.signal,connected:w.ssid===n.connected_ssid};})});
+}
+function loadNetwork(){
+  document.getElementById('net-status').innerHTML='<span class="spin">📶</span> Checking…';
+  fetch('/api/network').then(function(r){return r.json();}).then(renderNetworkData)
+    .catch(renderSimNetwork);
+}
+function pickWifi(ssid){
+  document.getElementById('wifi-ssid').value=ssid;
+  document.querySelectorAll('.wifi-btn').forEach(function(b){b.classList.toggle('picked',b.dataset.ssid===ssid);});
+  document.getElementById('wifi-pass').focus();poke();
+}
+function rescanWifi(){
+  document.getElementById('net-status').innerHTML='<span class="spin">📶</span> Looking for Wi-Fi…';
+  document.getElementById('wifi-list').innerHTML='';
+  fetch('/api/network/rescan',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+    .then(function(r){return r.json();}).then(renderNetworkData)
+    .catch(function(){setTimeout(renderSimNetwork,900);});
+}
+function connectWifi(){
+  var ssid=document.getElementById('wifi-ssid').value.trim();
+  var pass=document.getElementById('wifi-pass').value;
+  var m=document.getElementById('net-msg'), btn=document.getElementById('net-connect-btn');
+  if(!ssid){m.textContent=' Pick a Wi-Fi name first.';return;}
+  if(pass && (pass.length<8||pass.length>63)){m.textContent=' Wi-Fi password must be 8-63 characters.';return;}
+  btn.disabled=true; m.innerHTML=' <span class="spin">📶</span> Connecting to '+esc(ssid)+'…';
+  fetch('/api/network/connect',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ssid:ssid,password:pass})})
+    .then(function(r){return r.json();})
+    .then(function(d){
+      btn.disabled=false; document.getElementById('wifi-pass').value='';
+      m.textContent=d.ok?' Connected! 🎉':' '+(d.error||'Could not connect.');
+      if(d.ok)loadNetwork();
+    })
+    .catch(function(){ /* simulation fallback */
+      setTimeout(function(){
+        btn.disabled=false;
+        sim.network.connected_ssid=ssid;
+        sim.network.ip='192.168.1.'+(40+Math.floor(Math.random()*180));
+        document.getElementById('wifi-pass').value='';
+        m.textContent=' Connected! 🎉 (demo mode)';
+        renderSimNetwork();
+      },1200);
+    });
+}
+
+document.getElementById('ai-q').addEventListener('keydown',function(e){if(e.key==='Enter')askAI();});
+document.getElementById('wifi-pass').addEventListener('keydown',function(e){if(e.key==='Enter')connectWifi();});
+
+/* --- v6: setup, parents PIN, settings, apps, photos, files, updates --- */
+var parentToken=sessionStorage.getItem('nookParent')||'';
+var currentApp=null, nookVersion='', updateInfo=null;
+function api(path,body){
+  var opts={headers:{'Content-Type':'application/json'}};
+  if(parentToken)opts.headers['X-Nook-Parent']=parentToken;
+  if(body!==undefined){opts.method='POST';opts.body=JSON.stringify(body);}
+  return fetch(path,opts).then(function(r){return r.json();});
+}
+function setupNext(n){
+  if(n===4){
+    var p=document.getElementById('setup-pin').value,p2=document.getElementById('setup-pin2').value;
+    if(!/^[0-9]{4,8}$/.test(p)){document.getElementById('setup-msg').textContent=' PIN must be 4-8 numbers.';return;}
+    if(p!==p2){document.getElementById('setup-msg').textContent=' PINs do not match.';return;}
+  }
+  [1,2,3,4].forEach(function(i){var el=document.getElementById('setup-step'+i);
+    el.style.display=i===n?'block':'none';
+    if(i===n){el.classList.remove('setup-card');void el.offsetWidth;el.classList.add('setup-card');}});
+  var dots=document.querySelectorAll('#setup-dots i');
+  dots.forEach(function(d,i){d.classList.toggle('on',i<n);});
+}
+function finishSetup(){
+  api('/api/setup',{kid_name:document.getElementById('setup-name').value.trim(),
+    pin:document.getElementById('setup-pin').value}).then(function(d){
+    if(d.ok){goHome();loadStatus();}
+    else document.getElementById('setup-msg3').textContent=' '+(d.error||'Try again');
+  }).catch(function(){goHome();});
+}
+function openParents(){show('parents');
+  document.getElementById('parents-body').style.display=parentToken?'block':'none';
+  document.getElementById('pin-gate').style.display=parentToken?'none':'block';}
+function verifyPin(){
+  api('/api/parents/verify',{pin:document.getElementById('pin-input').value}).then(function(d){
+    if(d.ok){parentToken=d.token;sessionStorage.setItem('nookParent',parentToken);
+      document.getElementById('pin-input').value='';openParents();}
+    else document.getElementById('pin-msg').textContent=' '+(d.error||'Try again');
+  }).catch(function(){document.getElementById('pin-msg').textContent=' Could not check PIN.';});
+}
+function changePin(){
+  api('/api/parents/pin',{pin:document.getElementById('pin-new').value}).then(function(d){
+    document.getElementById('pin-change-msg').textContent=' '+(d.message||d.error||'');
+    document.getElementById('pin-new').value='';});
+}
+function saveBedtime(on){
+  api('/api/parents/bedtime',{enabled:on,time:document.getElementById('bedtime-time').value,
+    wake:document.getElementById('bedtime-wake').value}).then(function(d){
+    document.getElementById('bedtime-msg').textContent=d.ok?
+      (on?'Bedtime on at '+d.bedtime.time+' 🌙':'Bedtime off ☀️'):(d.error||'PIN needed');
+    if(d.ok&&d.bedtime_active)setTimeout(sleep,900);});
+}
+function renderVisitors(list){
+  document.getElementById('visitors').innerHTML=(list||[]).map(function(v){
+    return '<span class="pill">'+esc(v)+' ✅ <button onclick="removeVisitor(this.dataset.n)" data-n="'+esc(v)+'" style="border:0;background:none;cursor:pointer">✕</button></span>';}).join('')||'No visitors yet.';
+}
+function addVisitor(){
+  var name=document.getElementById('visitor-name').value.trim(); if(!name)return;
+  api('/api/parents/visitors',{name:name}).then(function(d){
+    if(d.ok){renderVisitors(d.visitors);document.getElementById('visitor-name').value='';}
+    else document.getElementById('bedtime-msg').textContent=d.error||'';});
+}
+function removeVisitor(name){
+  api('/api/parents/visitors',{name:name,remove:true}).then(function(d){if(d.ok)renderVisitors(d.visitors);});
+}
+function loadSettings(){
+  api('/api/status').then(function(s){
+    nookVersion=s.version||'';
+    document.getElementById('about-text').innerHTML='NookOS <b>'+esc(nookVersion)+'</b> · '+
+      s.storage_used_gb+' GB used of '+s.storage_total_gb+' GB · '+(s.ollama?'Local AI on':'Local AI not installed yet');
+    document.getElementById('settings-name').value=s.kid_name||'';});
+  api('/api/network').then(function(n){
+    var c=(n.devices||[]).filter(function(d){return d.state.indexOf('connected')===0;})[0];
+    document.getElementById('settings-net').textContent=c?
+      '✅ Connected ('+(c.type==='wifi'?'Wi-Fi '+c.connection:'Cable')+') '+(c.ip||''):'Not connected yet.';})
+    .catch(function(){document.getElementById('settings-net').textContent='Cable connects by itself.';});
+}
+function saveSettings(){
+  api('/api/settings',{kid_name:document.getElementById('settings-name').value.trim()}).then(function(d){
+    document.getElementById('settings-msg').textContent=d.ok?' Saved! 🎉':' '+(d.error||'Parent PIN needed — unlock in Parents first.');
+    if(d.ok)loadStatus();});
+}
+function restartNook(){
+  if(!confirm('Restart Nook now?'))return;
+  api('/api/system/restart',{}).then(function(d){
+    document.getElementById('power-msg').textContent=' '+(d.message||d.error||'Parent PIN needed — unlock in Parents first.');});
+}
+function checkUpdate(manual){
+  return api('/api/update/check').then(function(d){
+    updateInfo=d;
+    var t=document.getElementById('update-text'),b=document.getElementById('update-banner'),
+        btn=document.getElementById('update-apply-btn');
+    if(d.ok&&d.update_available){
+      t.textContent='🎉 Update '+d.latest+' is ready! '+(d.notes||'');
+      b.style.display='block';b.textContent='🎉 A Nook update is ready — tap Settings ⚙️ to update and restart.';
+      btn.style.display='inline-block';
+    }else if(d.ok){t.textContent='✅ Nook is up to date ('+d.current+').';btn.style.display='none';}
+    else if(manual){t.textContent='Could not check yet — is Nook online?';}
+    return d;}).catch(function(){if(manual)document.getElementById('update-text').textContent='Could not check yet.';});
+}
+function applyUpdate(){
+  if(!confirm('Update Nook and restart?'))return;
+  document.getElementById('update-text').textContent='⬇️ Downloading update… Nook will restart by itself.';
+  api('/api/update/apply',{reboot:true}).then(function(d){
+    document.getElementById('update-text').textContent=d.message||d.error||'Parent PIN needed — unlock in Parents first.';});
+}
+function renderApps(apps){
+  document.getElementById('custom-tiles').innerHTML=(apps||[]).map(function(a){
+    return '<button class="tile t-purple" onclick="openApp(this.dataset.s,this.dataset.n)" data-s="'+esc(a.slug)+'" data-n="'+esc(a.name)+'"><div class="icon">'+esc(a.icon||'✨')+'</div><h2>'+esc(a.name)+'</h2><p>My app</p></button>';}).join('');
+  var list=document.getElementById('app-list');
+  if(list)list.innerHTML=(apps||[]).length?(apps.map(function(a){
+    return '<button class="wifi-btn" onclick="openApp(this.dataset.s,this.dataset.n)" data-s="'+esc(a.slug)+'" data-n="'+esc(a.name)+'">'+esc(a.icon||'✨')+' '+esc(a.name)+'</button>';}).join(''))
+    :'<p>No apps yet — make your first one above!</p>';
+}
+function loadApps(){api('/api/apps').then(function(d){renderApps(d.apps);}).catch(function(){});}
+function createApp(){
+  var q=document.getElementById('app-prompt').value.trim(),m=document.getElementById('app-msg');
+  if(!q){m.textContent=' Tell me what to make!';return;}
+  m.innerHTML=' <span class="spin">✨</span> Making your app…';
+  api('/api/apps/create',{prompt:q}).then(function(d){
+    if(d.ok){m.textContent=' Done! 🎉';loadApps();openApp(d.app.slug,d.app.name);}
+    else m.textContent=' '+(d.error||'Try again');});
+}
+function createAppFromAI(){
+  var q=document.getElementById('ai-q').value.trim();
+  show('apps');document.getElementById('app-prompt').value=q;if(q)createApp();
+}
+function openApp(slug,name){
+  currentApp=slug;document.getElementById('appview-title').textContent='✨ '+name;
+  document.getElementById('app-frame').src='/apps/'+encodeURIComponent(slug);show('appview');
+}
+function deleteCurrentApp(){
+  if(!currentApp||!confirm('Delete this app?'))return;
+  api('/api/apps/delete',{slug:currentApp}).then(function(d){renderApps(d.apps);show('apps');});
+}
+var photoIcons=['🌅','🌲','🌊','🎈','🚀','🐶','🌈','⭐'];
+var photoBgs=['linear-gradient(140deg,#ffe29a,#ffb03a)','linear-gradient(140deg,#a8e6cf,#22b573)',
+ 'linear-gradient(140deg,#a8d8ff,#5b8df0)','linear-gradient(140deg,#ffc3c3,#ff6b5e)',
+ 'linear-gradient(140deg,#e3c8ff,#8b6ff0)','linear-gradient(140deg,#fff3b0,#ffc94d)',
+ 'linear-gradient(140deg,#ffd3e2,#ff8fb3)','linear-gradient(140deg,#cdeffd,#35aaa6)'];
+function renderPhotos(){
+  document.getElementById('photo-grid').innerHTML=photoIcons.map(function(ic,i){
+    return '<button class="photo" style="background:'+photoBgs[i]+';border:0;cursor:pointer" onclick="bigPhoto(this.textContent)">'+ic+'</button>';}).join('');
+}
+function bigPhoto(ic){document.getElementById('photo-big').textContent=ic;poke();}
+function loadFiles(){
+  api('/api/files').then(function(d){
+    document.getElementById('file-list').innerHTML=(d.files||[]).length?
+      d.files.map(function(f){return '<span class="pill">📄 '+esc(f.name)+'</span>';}).join(''):
+      '<p>No files yet. Save your first note below!</p>';}).catch(function(){});
+}
+function createFile(){
+  api('/api/files/create',{name:document.getElementById('file-name').value,
+    text:document.getElementById('file-text').value}).then(function(d){
+    document.getElementById('file-msg').textContent=d.ok?' Saved! 🎉':' '+(d.error||'');
+    if(d.ok)loadFiles();});
+}
+
+
+function aiMakeSite(){
+  var q=document.getElementById('site-text').value.trim(),m=document.getElementById('site-msg');
+  m.innerHTML=' <span class="spin">✨</span> Making your website…';
+  api('/api/site/ai',{prompt:q}).then(function(d){
+    m.textContent=d.ok?' Done! 🎉 Your site is live at '+d.address:' '+(d.error||'Try again');});
+}
+function saveSiteName(){
+  var name=document.getElementById('site-name').value.trim(),m=document.getElementById('site-name-msg');
+  api('/api/site/name',{name:name}).then(function(d){
+    m.textContent=d.ok?' Saved! 🎉 '+d.address:' '+(d.error||'Try another name');
+    if(d.ok)document.getElementById('site-address').textContent=d.address;});
+}
+function uploadPhoto(input){
+  var file=input.files[0]; if(!file)return;
+  var r=new FileReader(),m=document.getElementById('photo-msg');
+  m.textContent=' Sending…';
+  r.onload=function(){api('/api/photos/upload',{name:file.name,data:r.result}).then(function(d){
+    m.textContent=d.ok?' Added! 🎉':' '+(d.error||'Try again'); if(d.ok)loadPhotos();});};
+  r.readAsDataURL(file);
+}
+function loadPhotos(){
+  api('/api/photos').then(function(d){
+    var imgs=(d.photos||[]).map(function(u){
+      return '<img src="'+esc(u)+'" style="width:100%;height:104px;object-fit:cover;border-radius:20px">';}).join('');
+    if(imgs){document.getElementById('photo-grid').innerHTML=imgs;
+      var b=document.getElementById('builder-photos'); if(b)b.innerHTML=imgs;}
+  }).catch(function(){});
+}
+renderPhotos();loadPhotos();
+</script></body></html>

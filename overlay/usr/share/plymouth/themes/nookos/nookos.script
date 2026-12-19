@@ -1,0 +1,25 @@
+Window.SetBackgroundTopColor(1.0, 0.97, 0.93);
+Window.SetBackgroundBottomColor(0.88, 0.96, 0.95);
+text = Image.Text("Nook", 0.04, 0.49, 0.49, 1, "Sans Bold 72");
+sprite = Sprite(text);
+sprite.SetX(Window.GetWidth()/2 - text.GetWidth()/2);
+sprite.SetY(Window.GetHeight()/2 - text.GetHeight()/2);
+sub = Image.Text("waking up", 0.09, 0.20, 0.23, 0.75, "Sans 26");
+s2 = Sprite(sub);
+s2.SetX(Window.GetWidth()/2 - sub.GetWidth()/2);
+s2.SetY(Window.GetHeight()/2 + text.GetHeight()/2 + 18);
+dots = [];
+for (i = 0; i < 3; i++) {
+  d = Image.Text("●", 0.08, 0.60, 0.61, 1, "Sans 22");
+  sp = Sprite(d);
+  sp.SetX(Window.GetWidth()/2 - 44 + i * 34);
+  sp.SetY(Window.GetHeight()/2 + text.GetHeight()/2 + 62);
+  dots[i] = sp;
+}
+count = 0;
+fun refresh() {
+  count++;
+  for (i = 0; i < 3; i++)
+    dots[i].SetOpacity(((count / 12 + i) % 3 == 0) ? 1 : 0.25);
+}
+Plymouth.SetRefreshFunction(refresh);
