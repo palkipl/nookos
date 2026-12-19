@@ -1,0 +1,7 @@
+[Unit]
+Description=NookOS automatic installer (Minecraft, Java, AI model)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/nookos/scripts/nookos-autoinstall.sh

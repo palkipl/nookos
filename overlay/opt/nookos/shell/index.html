@@ -432,7 +432,7 @@ function renderStatus(s){
   document.getElementById('mc-status').textContent = mcRunning
     ? '✅ Your world is live! Friends can join at nook.local (port 25565).'
     : (mcInstalled ? 'Minecraft server installed. Tap Start my world!'
-                   : 'Minecraft is not installed yet — a parent can install it from the Parents setup (install-minecraft script).');
+                   : 'Tap Start and Nook will set up Minecraft all by itself.');
   document.getElementById('mc-btn').textContent = mcRunning ? 'Stop my world' : 'Start my world';
   document.getElementById('ai-status').textContent=s.ollama
     ? 'Local AI is running on this Nook.'

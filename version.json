@@ -1,7 +1,7 @@
 {
- "channel": "stable",
- "notes": "NookOS 10.0.0: preinstalled image (no installer), native UI with drawn icons and always-visible dock, local Ollama AI, delete with confirm, app maker fixes.",
- "payload_url": "https://github.com/palkipl/nookos/releases/download/v10.0.0/nookos-payload-10.0.0.tar.gz",
- "sha256": "7e9de4c92edfdf67ada41ef8372f5b6e29b4a2606c3830dcae92f84cef4f30c7",
- "version": "10.0.0"
+  "channel": "stable",
+  "notes": "NookOS 10.0.0: preinstalled image (no installer), native UI with drawn icons and always-visible dock, local Ollama AI, delete with confirm, app maker fixes.",
+  "payload_url": "https://github.com/palkipl/nookos/releases/download/v10.0.0/nookos-payload-10.0.0.tar.gz",
+  "sha256": "27e0740dd0503621b67a7905e3af74bec8c804a35eb4faa35ede1092d98174f6",
+  "version": "10.0.0"
 }

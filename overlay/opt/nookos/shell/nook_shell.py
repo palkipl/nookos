@@ -45,13 +45,13 @@ window { background: #fffaf0; color: #243b42; font-family: sans-serif; }
 .card { background: white; border-radius: 24px; padding: 20px;
         box-shadow: 0 8px 20px rgba(90,80,50,.12); }
 button.action { background: #0d7a7d; color: white; border-radius: 999px;
-  padding: 12px 24px; font-size: 17px; font-weight: 700; border: none; }
+  padding: 18px 30px; font-size: 20px; min-height: 56px; font-weight: 700; border: none; }
 button.alt { background: white; color: #243b42; border-radius: 999px;
-  padding: 12px 24px; font-size: 17px; font-weight: 700; border: none;
+  padding: 18px 30px; font-size: 20px; min-height: 56px; font-weight: 700; border: none;
   box-shadow: 0 4px 12px rgba(90,80,50,.16); }
-entry { font-size: 18px; padding: 12px 16px; border-radius: 16px; }
+entry { font-size: 20px; padding: 16px 18px; min-height: 56px; border-radius: 16px; }
 .dock { background: white; padding: 10px 22px; box-shadow: 0 -6px 18px rgba(90,80,50,.14); }
-.dock button { border-radius: 16px; font-size: 13px; font-weight: 700; padding: 8px 14px; border: none; background: transparent; }
+.dock button { border-radius: 16px; font-size: 15px; min-height: 64px; min-width: 76px; font-weight: 700; padding: 8px 14px; border: none; background: transparent; }
 .dock button:hover { background: #eef6f5; }
 .tile label { font-size: 21px; font-weight: 700; }
 """
@@ -92,7 +92,7 @@ if HAVE_GTK:
             dock.set_hexpand(True)
             for icon, label, target in [
                     ("home", "Home", "home"), ("apps", "My Apps", "apps"),
-                    ("chat", "AI Helper", "ai"), ("folder", "Files", "files"),
+                    ("chat", "AI Helper", "ai"),
                     ("camera", "Photos", "photos"), ("wifi", "Network", "network"),
                     ("shield", "Parents", "parents"), ("gear", "Settings", "settings")]:
                 inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
@@ -120,6 +120,8 @@ if HAVE_GTK:
             if (self.status and not self.status.get("setup_done")
                     and name not in ("setup", "waking")):
                 name = "setup"
+            if getattr(self, "ai_in", None) is not None and name != "ai":
+                self.ai_in.set_text("")
             self.stack.set_visible_child_name(name)
             if name == "home": self.refresh_home()
         def label(self, text, cls="sub", wrap=True):
@@ -164,7 +166,7 @@ if HAVE_GTK:
             grid = Gtk.Grid(column_spacing=16, row_spacing=16, vexpand=True)
             tiles = [("Minecraft World", "cube", "t-green", "minecraft"),
                      ("Website", "globe", "t-blue", "website"),
-                     ("Files", "folder", "t-yellow", "files"),
+                     ("My Apps", "apps", "t-yellow", "apps"),
                      ("AI Photos", "image", "t-pink", "photos"),
                      ("AI Helper", "sparkle", "t-purple", "ai"),
                      ("Network", "wifi", "t-mint", "network")]
@@ -240,6 +242,7 @@ if HAVE_GTK:
             # Minecraft
             box = self.page("minecraft", "Minecraft World"); c = self.card(box)
             self.mc_msg = self.label(""); c.append(self.mc_msg)
+            self.mc_bar = Gtk.ProgressBar(); self.mc_bar.set_show_text(True); c.append(self.mc_bar)
             c.append(self.btn("Start my world", lambda: self.mc("start")))
             c.append(self.btn("Stop and save", lambda: self.mc("stop"), "alt"))
             # Website
@@ -250,15 +253,15 @@ if HAVE_GTK:
             c.append(self.btn("AI, make my website", self.ai_site))
             self.site_name_e = self.entry("Site name (nook.luminoai.pro/s/…)"); c.append(self.site_name_e)
             c.append(self.btn("Save site name", self.save_site_name, "alt"))
-            # Files
-            box = self.page("files", "Files"); c = self.card(box)
-            self.files_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); c.append(self.files_list)
-            self.note_name = self.entry("Note name"); c.append(self.note_name)
-            self.note_text = self.entry("Write something…"); c.append(self.note_text)
-            c.append(self.btn("Save note", self.save_note))
+            c.append(self.btn("See my website", self.preview_site))
+            self.site_preview = self.label(""); c.append(self.site_preview)
             # Photos
             box = self.page("photos", "AI Photos"); c = self.card(box)
-            c.append(self.label("Send photos from a phone: open nook.local:8080/upload on the same Wi-Fi."))
+            c.append(self.label("Make a picture right here on your Nook, or send photos from a phone: nook.local:8080/upload"))
+            self.photo_prompt = self.entry("Make a picture of... (a dinosaur at sunset)"); c.append(self.photo_prompt)
+            c.append(self.btn("Create picture on Nook", self.create_photo))
+            self.photo_msg = self.label(""); c.append(self.photo_msg)
+            self.photo_preview = Gtk.Picture(); self.photo_preview.set_size_request(520, 300); c.append(self.photo_preview)
             self.photos_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); c.append(self.photos_list)
             # AI helper
             box = self.page("ai", "AI Helper"); c = self.card(box)
@@ -271,6 +274,14 @@ if HAVE_GTK:
             self.apps_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); c.append(self.apps_list)
             self.apps_msg = self.label(""); c.append(self.apps_msg)
             c.append(self.btn("Create my app", self.create_app))
+            # Play panel (native, no browser)
+            box = self.page("play", "Play"); c = self.card(box)
+            self.play_title = self.label(""); c.append(self.play_title)
+            self.play_score = self.label("Score: 0"); c.append(self.play_score)
+            self.play_msg = self.label("Tap the star!"); c.append(self.play_msg)
+            star = Gtk.Button(child=self.icon("sparkle", 140)); star.add_css_class("tile")
+            star.connect("clicked", lambda *_: self.tap_star()); c.append(star)
+            c.append(self.btn("Back to My Apps", lambda: self.open_panel("apps"), "alt"))
             # Network
             box = self.page("network", "Network"); c = self.card(box)
             self.net_msg = self.label("Checking…"); c.append(self.net_msg)
@@ -291,7 +302,8 @@ if HAVE_GTK:
             pb.append(self.btn("Bedtime on", lambda: self.save_bedtime(True)))
             pb.append(self.btn("Bedtime off", lambda: self.save_bedtime(False), "alt"))
             pb.append(self.label("Approved visitors"))
-            self.visitors_list = self.label(""); pb.append(self.visitors_list)
+            self.visitors_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); pb.append(self.visitors_box)
+            self.parents_body_msg = self.label(""); pb.append(self.parents_body_msg)
             self.visitor_in = self.entry("Visitor name"); pb.append(self.visitor_in)
             pb.append(self.btn("Approve visitor", self.add_visitor))
             pb.append(self.label("Change parent PIN"))
@@ -304,7 +316,9 @@ if HAVE_GTK:
             self.set_msg = self.label(""); c.append(self.set_msg)
             c.append(self.btn("Save name", self.save_settings))
             c.append(self.btn("Wi-Fi setup", lambda: self.open_panel("network"), "alt"))
+            self.update_spinner = Gtk.Spinner(); c.append(self.update_spinner)
             c.append(self.btn("Check for updates", self.check_update, "alt"))
+            c.append(self.label("Nook also checks GitHub by itself every day and updates in the background."))
             c.append(self.btn("Restart Nook (parent PIN)", self.restart_nook))
         def clear_box(self, box):
             child = box.get_first_child()
@@ -330,31 +344,47 @@ if HAVE_GTK:
             s = self.status
             self.mc_msg.set_label("Your world is running! Join nook.local:25565"if s.get("minecraft_running")
                 else "Minecraft is ready to start."if s.get("minecraft_installed")
-                else "Minecraft is not installed yet — a parent installs it once (install-minecraft script).")
+                else "Tap Start and Nook will set up Minecraft all by itself.")
         def mc(self, action):
-            self.mc_msg.set_label("Working…")
-            api_async("/api/minecraft", {"action": action},
-                      lambda r: self.mc_msg.set_label("Done! "if r.get("ok") else r.get("error", "Try again")))
+            self.mc_msg.set_label("Working...")
+            def done(r):
+                if r.get("installing"):
+                    self.mc_msg.set_label(r.get("message", "Nook is setting up Minecraft..."))
+                    GLib.timeout_add(1500, self.poll_install)
+                else:
+                    self.mc_msg.set_label("Your world is running! Join nook.local:25565" if r.get("running")
+                        else "Done!" if r.get("ok") else r.get("error", "Try again"))
+            api_async("/api/minecraft", {"action": action}, done)
+        def poll_install(self):
+            def done(r):
+                self.mc_bar.set_fraction(max(0, min(100, r.get("percent", 0))) / 100)
+                self.mc_bar.set_text(str(r.get("percent", 0)) + "%")
+                self.mc_msg.set_label(r.get("message", "Setting up..."))
+                if r.get("state") == "installing":
+                    GLib.timeout_add(1500, self.poll_install)
+                elif r.get("state") == "done":
+                    self.mc_msg.set_label("Your world is starting! Join nook.local:25565")
+            api_async("/api/install/status", None, done)
+            return False
         def ai_site(self):
-            self.site_msg.set_label("Making your website…")
-            api_async("/api/site/ai", {"prompt": self.site_prompt.get_text()},
-                      lambda r: self.site_msg.set_label("Published!  "+ r.get("address", "") if r.get("ok") else r.get("error", "Try again")))
+            self.site_msg.set_label("Making your website...")
+            def done(r):
+                if r.get("ok"):
+                    self.site_prompt.set_text("")
+                    self.site_msg.set_label("Published! Tap See my website.")
+                    self.preview_site()
+                else:
+                    if r.get("blocked"): self.site_prompt.set_text("")
+                    self.site_msg.set_label(r.get("error", "Try again"))
+            api_async("/api/site/ai", {"prompt": self.site_prompt.get_text()}, done)
+        def preview_site(self):
+            def done(r):
+                self.site_preview.set_label((r.get("text", "") + "\n\nFriends on your Wi-Fi: " + r.get("address", ""))
+                    if r.get("ok") else r.get("error", "No website yet."))
+            api_async("/api/site/preview", None, done)
         def save_site_name(self):
             api_async("/api/site/name", {"name": self.site_name_e.get_text()},
                       lambda r: self.site_msg.set_label("Your address: "+ r.get("address", "") if r.get("ok") else r.get("error", "Try again")))
-        def load_files(self):
-            def done(r):
-                self.clear_box(self.files_list)
-                files = r.get("files", [])
-                if not files:
-                    self.files_list.append(self.label("No files yet. Save a note!"))
-                for f in files:
-                    self.delete_row(self.files_list, f["name"], "/api/files/delete",
-                                    {"name": f["name"]}, self.load_files)
-            api_async("/api/files", None, done)
-        def save_note(self):
-            api_async("/api/files/create", {"name": self.note_name.get_text() or "note",
-                      "text": self.note_text.get_text()}, lambda r: self.load_files())
         def load_photos(self):
             def done(r):
                 self.clear_box(self.photos_list)
@@ -366,10 +396,25 @@ if HAVE_GTK:
                     self.delete_row(self.photos_list, name, "/api/photos/delete",
                                     {"name": name}, self.load_photos)
             api_async("/api/photos", None, done)
+        def create_photo(self):
+            self.photo_msg.set_label("Drawing on your Nook...")
+            def done(r):
+                if r.get("ok"):
+                    self.photo_msg.set_label("Made on this Nook: " + r.get("name", ""))
+                    self.photo_preview.set_filename("/opt/nookos/data/photos/" + r.get("name", ""))
+                    self.load_photos()
+                else:
+                    if r.get("blocked"): self.photo_prompt.set_text("")
+                    self.photo_msg.set_label(r.get("error", "Try again"))
+            api_async("/api/photos/generate", {"prompt": self.photo_prompt.get_text()}, done)
         def ask_ai(self):
-            self.ai_out.set_label("Thinking…")
-            api_async("/api/ai", {"prompt": self.ai_in.get_text()},
-                      lambda r: self.ai_out.set_label(r.get("reply", "Try again")))
+            text = self.ai_in.get_text()
+            self.ai_in.set_text("")  # clear the box, including any blocked word
+            self.ai_out.set_label("Thinking...")
+            def done(r):
+                if r.get("blocked"): self.ai_in.set_text("")
+                self.ai_out.set_label(r.get("reply", "Try again"))
+            api_async("/api/ai", {"prompt": text}, done)
         def load_apps(self):
             def done(r):
                 self.clear_box(self.apps_list)
@@ -377,21 +422,45 @@ if HAVE_GTK:
                 if not apps:
                     self.apps_list.append(self.label("No apps yet. Ask AI to make one!"))
                 for a in apps:
+                    row = Gtk.Box(spacing=10)
+                    play = Gtk.Button(label="Play  " + a["name"]); play.add_css_class("action")
+                    play.set_hexpand(True)
+                    play.connect("clicked", lambda *_, n=a["name"]: self.play_app(n))
+                    row.append(play); self.apps_list.append(row)
                     self.delete_row(self.apps_list, a["name"], "/api/apps/delete",
                                     {"slug": a["slug"]}, self.load_apps)
             api_async("/api/apps", None, done)
+        def play_app(self, name):
+            self.play_name = name; self.score = 0
+            self.play_title.set_label(name)
+            self.play_score.set_label("Score: 0")
+            self.play_msg.set_label("Tap the star!")
+            self.go("play")
+        def tap_star(self):
+            self.score = getattr(self, "score", 0) + 1
+            msgs = ["Great!", "You got it!", "Wow!", "Keep going!", "Super!"]
+            self.play_score.set_label(f"Score: {self.score}")
+            self.play_msg.set_label(msgs[self.score % len(msgs)])
         def create_app(self):
             self.apps_msg.set_label("Creating...")
-            api_async("/api/apps/create", {"prompt": self.app_prompt.get_text()},
-                      lambda r: (self.apps_msg.set_label("Made " + r["app"]["name"] + "!"), self.load_apps()) if r.get("ok") else self.apps_msg.set_label(r.get("error", "Try again")))
+            def done(r):
+                if r.get("ok"):
+                    self.app_prompt.set_text("")
+                    self.apps_msg.set_label(("You already have " if r.get("already") else "Made ")
+                        + r["app"]["name"] + "! Tap Play.")
+                    self.load_apps()
+                else:
+                    if r.get("blocked"): self.app_prompt.set_text("")
+                    self.apps_msg.set_label(r.get("error", "Try again"))
+            api_async("/api/apps/create", {"prompt": self.app_prompt.get_text()}, done)
         def load_network(self):
             def done(r):
                 if not r.get("available"):
-                    self.net_msg.set_label("Cable connects by itself. (Wi-Fi list unavailable here.)"); return
+                    self.net_msg.set_label("You are connected by cable. That just works - nothing to do!"); return
                 lines = [("Connected: "+ d["connection"] + ""+ d.get("ip", ""))
                          for d in r.get("devices", []) if d["state"].startswith("connected")]
                 lines += [""+ w["ssid"] + f"({w['signal']}%)"for w in r.get("wifi", [])[:10]]
-                self.net_msg.set_label("\n".join(lines) or "No networks found yet.")
+                self.net_msg.set_label("\n".join(lines) or "No Wi-Fi networks found yet. If a cable is plugged in, you are already online.")
             api_async("/api/network", None, done)
         def connect_wifi(self):
             self.net_msg.set_label("Connecting…")
@@ -404,21 +473,39 @@ if HAVE_GTK:
                     TOKEN["parent"] = r["token"]
                     self.parents_body.set_visible(True)
                     self.parents_msg.set_label("Unlocked ")
-                    self.visitors_list.set_label(", ".join(self.status.get("visitors", [])))
+                    self.pin_in.set_text("")
+                    self.show_visitors(self.status.get("visitors", []))
                 else:
                     self.parents_msg.set_label(r.get("error", "That PIN is not right."))
             api_async("/api/parents/verify", {"pin": self.pin_in.get_text()}, done)
         def save_bedtime(self, on):
             api_async("/api/parents/bedtime", {"enabled": on, "time": self.bed_time.get_text() or "20:00",
                       "wake": self.bed_wake.get_text() or "07:00"},
-                      lambda r: self.parents_msg.set_label("Bedtime saved "if r.get("ok") else "Unlock with PIN first."))
+                      lambda r: self.parents_body_msg.set_label("Bedtime saved." if r.get("ok") else "Unlock with PIN first."))
+        def show_visitors(self, visitors):
+            self.clear_box(self.visitors_box)
+            if not visitors:
+                self.visitors_box.append(self.label("No visitors yet."))
+            for v in visitors:
+                row = Gtk.Box(spacing=10)
+                lab = self.label(v); lab.set_hexpand(True); row.append(lab)
+                b = Gtk.Button(label="Remove"); b.add_css_class("alt")
+                b.connect("clicked", lambda *_, n=v: api_async("/api/parents/visitors",
+                    {"name": n, "remove": True},
+                    lambda r: self.show_visitors(r.get("visitors", []))))
+                row.append(b); self.visitors_box.append(row)
         def add_visitor(self):
-            api_async("/api/parents/visitors", {"name": self.visitor_in.get_text()},
-                      lambda r: self.visitors_list.set_label(", ".join(r.get("visitors", []))) if r.get("ok")
-                      else self.parents_msg.set_label(r.get("error", "Try again")))
+            def done(r):
+                self.visitor_in.set_text("")
+                if r.get("ok"):
+                    self.show_visitors(r.get("visitors", []))
+                    self.parents_body_msg.set_label("Visitor approved.")
+                else:
+                    self.parents_body_msg.set_label(r.get("error", "Try again"))
+            api_async("/api/parents/visitors", {"name": self.visitor_in.get_text()}, done)
         def change_pin(self):
             api_async("/api/parents/pin", {"pin": self.pin_new.get_text()},
-                      lambda r: self.parents_msg.set_label(r.get("message", "PIN saved.") if r.get("ok") else r.get("error", "Try again")))
+                      lambda r: (self.pin_new.set_text(""), self.parents_body_msg.set_label(r.get("message", "PIN saved.") if r.get("ok") else r.get("error", "Try again"))))
         def load_settings(self):
             s = self.status
             self.about.set_label(f"NookOS {s.get('version','')} • {s.get('storage_used_gb','?')} GB used of {s.get('storage_total_gb','?')} GB")
@@ -427,10 +514,19 @@ if HAVE_GTK:
             api_async("/api/settings", {"kid_name": self.set_name.get_text()},
                       lambda r: self.set_msg.set_label("Saved! "if r.get("ok") else "Unlock Parents with PIN first."))
         def check_update(self):
-            self.set_msg.set_label("Checking…")
-            api_async("/api/update/check", None, lambda r: self.set_msg.set_label(
-                f"Update ready: {r.get('latest')} — parents install it from Settings."if r.get("update_available")
-                else "Nook is up to date. "if r.get("ok") else "Could not reach the update site yet."))
+            self.set_msg.set_label("Checking for updates...")
+            self.update_spinner.start()
+            def done(r):
+                self.update_spinner.stop()
+                if r.get("update_available"):
+                    self.set_msg.set_label(f"Update {r.get('latest')} found. Nook is installing it by itself...")
+                    api_async("/api/update/apply", {}, lambda r2: self.set_msg.set_label(
+                        "Updated! Nook will restart its screen." if r2.get("ok") else "Update will try again by itself tonight."))
+                elif r.get("ok"):
+                    self.set_msg.set_label("Nook is up to date.")
+                else:
+                    self.set_msg.set_label("Could not reach GitHub yet. Nook will keep trying by itself.")
+            api_async("/api/update/check", None, done)
         def restart_nook(self):
             api_async("/api/system/restart", {},
                       lambda r: self.set_msg.set_label("Restarting…"if r.get("ok") else "Unlock Parents with PIN first."))

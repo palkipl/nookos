@@ -113,8 +113,10 @@ def minecraft_running():
 def minecraft_control(action):
     if action not in ("start", "stop"):
         return {"ok": False, "error": "Unknown action."}
-    if action == "start" and not (BASE / "minecraft" / "server.jar").exists():
-        return {"ok": False, "error": "Minecraft is not installed yet. A parent can install it in Settings."}
+    if action == "start" and not ((BASE / "minecraft" / "server.jar").exists() and shutil.which("java")):
+        _run(["sudo", "-n", "/usr/bin/systemctl", "start", "nookos-autoinstall"], timeout=15)
+        return {"ok": True, "installing": True,
+                "message": "Nook is setting up Minecraft by itself..."}
     rc, out, err = _run(["sudo", "-n", "/usr/bin/systemctl", action, "nookos-minecraft"], timeout=30)
     if rc != 0:
         return {"ok": False, "error": (err or out or "Could not " + action + " Minecraft.")[:300]}
@@ -272,10 +274,11 @@ def create_app(prompt, name=""):
             return {"ok": False, "error": "Tell me what your app should be about! "
                     "Try: make me a dinosaur game, or make an app about me."}
     name = str(name)[:40]
-    slug, base, n = slugify(name), slugify(name), 2
+    slug = slugify(name)
     APPS_DIR.mkdir(parents=True, exist_ok=True)
-    while (APPS_DIR / (slug + ".json")).exists():
-        slug = f"{base}-{n}"; n += 1
+    if (APPS_DIR / (slug + ".json")).exists():
+        meta = json.loads((APPS_DIR / (slug + ".json")).read_text())
+        return {"ok": True, "app": dict(meta, slug=slug), "already": True}
     page, made_by = None, "template"
     if ollama_up():
         try:
@@ -481,6 +484,62 @@ def ai_site_html(prompt, kid, photos):
             "<p>I made it on my Nook, my own little corner of the internet.</p>"
             "<p>Thanks for visiting! </p>" + imgs), "template"
 
+def make_photo_art(prompt):
+    """On-device picture maker: draws a scene from the prompt, no cloud,
+    no model download. Photoreal AI needs a large image model (not bundled)."""
+    import hashlib, random
+    p=str(prompt or "").strip()[:120]
+    if not p: return {"ok":False,"error":"Tell me what picture to make, like: a dinosaur at sunset."}
+    if not kinder_ok(p): return {"ok":False,"error":KINDER,"blocked":True}
+    low=p.lower(); rnd=random.Random(hashlib.sha256(low.encode()).hexdigest())
+    if any(w in low for w in ("night","space","star","moon","rocket","galaxy")):
+        sky=("#0b1035","#27407a"); ground="#16264d"; night=True
+    elif any(w in low for w in ("sunset","evening","orange")):
+        sky=("#ff9a5a","#ffd29b"); ground="#7a4a63"; night=False
+    elif any(w in low for w in ("snow","winter","ice")):
+        sky=("#bfe3f5","#eef8ff"); ground="#ffffff"; night=False
+    elif any(w in low for w in ("desert","sand")):
+        sky=("#ffe3ae","#fff3d6"); ground="#e8b36a"; night=False
+    elif any(w in low for w in ("ocean","sea","beach","water","fish","whale","shark")):
+        sky=("#8fd8f2","#e6fbff"); ground="#1b7fa8"; night=False
+    else:
+        sky=("#8fd0f0","#eaf9ff"); ground="#58b368"; night=False
+    parts=[f'<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="768" viewBox="0 0 1024 768">',
+      f'<defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{sky[0]}"/><stop offset="1" stop-color="{sky[1]}"/></linearGradient></defs>',
+      '<rect width="1024" height="768" fill="url(#s)"/>']
+    if night:
+        for _ in range(90):
+            parts.append(f'<circle cx="{rnd.randint(0,1024)}" cy="{rnd.randint(0,430)}" r="{rnd.choice([2,3,4])}" fill="#ffffff" opacity="0.9"/>')
+        parts.append('<circle cx="850" cy="130" r="58" fill="#f7ead0"/><circle cx="828" cy="118" r="50" fill="'+sky[0]+'"/>')
+    else:
+        parts.append('<circle cx="850" cy="130" r="62" fill="#ffd94d"/><circle cx="850" cy="130" r="86" fill="#ffd94d" opacity="0.25"/>')
+        for cx,cy in [(180,120),(430,90),(660,160)]:
+            parts.append(f'<g fill="#ffffff" opacity="0.92"><ellipse cx="{cx}" cy="{cy}" rx="95" ry="34"/><ellipse cx="{cx+55}" cy="{cy-18}" rx="65" ry="30"/></g>')
+    parts.append(f'<path d="M0 560 L240 380 L430 560 L640 400 L850 560 L1024 450 L1024 768 L0 768 Z" fill="{ground}" opacity="0.55"/>')
+    parts.append(f'<rect y="600" width="1024" height="168" fill="{ground}"/>')
+    if any(w in low for w in ("ocean","sea","beach","water","fish","whale","shark")):
+        for i in range(7):
+            y=630+i*18; parts.append(f'<path d="M0 {y} Q 128 {y-16} 256 {y} T 512 {y} T 768 {y} T 1024 {y}" stroke="#ffffff" stroke-width="5" fill="none" opacity="0.55"/>')
+    for x in (90,190,820,920):
+        parts.append(f'<rect x="{x-8}" y="520" width="16" height="90" fill="#7a4a2b"/><path d="M{x} 400 L{x+58} 545 L{x-58} 545 Z" fill="#1f7a4d"/>')
+    if "rocket" in low or "space" in low:
+        parts.append('<g><path d="M512 150 C575 250 575 400 545 500 L479 500 C449 400 449 250 512 150Z" fill="#f4f7fa"/><circle cx="512" cy="320" r="42" fill="#57b8e8" stroke="#243b42" stroke-width="8"/><path d="M479 470 L410 580 L485 545Z" fill="#ef6a5a"/><path d="M545 470 L614 580 L539 545Z" fill="#ef6a5a"/><path d="M480 505 L512 640 L544 505Z" fill="#ffb340"/></g>')
+    elif "dinosaur" in low or "dino" in low or "dragon" in low:
+        parts.append('<g fill="#2e9e62"><ellipse cx="500" cy="500" rx="190" ry="105"/><path d="M640 470 Q760 380 735 285 L680 300 Q690 390 590 430Z"/><circle cx="725" cy="292" r="42"/><path d="M330 480 Q190 520 120 610 L330 570Z"/><rect x="420" y="560" width="52" height="115" rx="20"/><rect x="560" y="560" width="52" height="115" rx="20"/></g><circle cx="738" cy="284" r="8" fill="#123"/>')
+    elif "house" in low or "home" in low or "castle" in low:
+        parts.append('<g><rect x="382" y="420" width="260" height="210" fill="#fff3df"/><path d="M350 430 L512 300 L674 430Z" fill="#ef6a5a"/><rect x="478" y="510" width="68" height="120" fill="#7a4a2b"/><rect x="410" y="465" width="52" height="52" fill="#57b8e8"/><rect x="562" y="465" width="52" height="52" fill="#57b8e8"/></g>')
+    elif any(w in low for w in ("cat","dog","fox","bear","rabbit","bunny")):
+        parts.append('<g fill="#f2a65a"><ellipse cx="512" cy="540" rx="150" ry="95"/><circle cx="650" cy="455" r="78"/><path d="M600 400 L585 320 L650 375Z"/><path d="M690 395 L725 320 L735 405Z"/><path d="M370 520 Q270 470 300 390 L390 480Z"/></g><circle cx="675" cy="450" r="9" fill="#123"/><circle cx="712" cy="478" r="10" fill="#123"/>')
+    else:
+        parts.append('<path d="M512 300 L565 455 L728 458 L598 555 L645 712 L512 618 L379 712 L426 555 L296 458 L459 455Z" fill="#ffd94d" stroke="#e8a93c" stroke-width="10" stroke-linejoin="round"/>')
+    title=html.escape(p[:60])
+    parts.append(f'<rect x="42" y="42" width="{min(880,90+len(title)*17)}" height="58" rx="29" fill="#ffffff" opacity="0.88"/><text x="72" y="80" font-family="sans-serif" font-size="30" fill="#243b42">{title}</text></svg>')
+    PHOTOS_DIR.mkdir(parents=True,exist_ok=True)
+    name=f"nook-picture-{int(time.time())}-{rnd.randint(1000,9999)}.svg"
+    (PHOTOS_DIR/name).write_text("".join(parts))
+    return {"ok":True,"photo":"/photos/"+name,"name":name,"made_on":"this Nook"}
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -535,6 +594,10 @@ class H(BaseHTTPRequestHandler):
                     "Content-Security-Policy": "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:"})
             else:
                 self.send_body("App not found", code=404)
+        elif path == "/api/install/status":
+            f = DATA / "install-status.json"
+            try: self.send_json(json.loads(f.read_text()))
+            except Exception: self.send_json({"state": "idle", "percent": 0, "message": ""})
         elif path == "/api/photos":
             PHOTOS_DIR.mkdir(parents=True, exist_ok=True)
             self.send_json({"photos": ["/photos/" + p.name for p in sorted(PHOTOS_DIR.iterdir())
@@ -559,6 +622,19 @@ class H(BaseHTTPRequestHandler):
             files = [{"name": p.name, "size": p.stat().st_size}
                      for p in sorted(FILES_DIR.iterdir()) if p.is_file()]
             self.send_json({"files": files})
+        elif path == "/api/site/preview":
+            page = SITE_DIR / "index.html"
+            if not page.exists():
+                self.send_json({"ok": False, "error": "No website yet. Ask AI to make one!"})
+            else:
+                raw = page.read_text(errors="ignore")
+                text = re.sub(r"<(script|style).*?</\1>", " ", raw, flags=re.S | re.I)
+                text = html.unescape(re.sub(r"<[^>]+>", "\n", text))
+                lines = [l.strip() for l in text.splitlines() if l.strip()]
+                cfg = load_config()
+                self.send_json({"ok": True, "title": lines[0] if lines else "My website",
+                                "text": "\n".join(lines[:12]),
+                                "address": "nook.local:8080/site"})
         elif path == "/api/update/check":
             self.send_json(update_check())
         elif path.startswith("/site") or path.startswith("/s/"):
@@ -639,6 +715,8 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/update/apply":
             if self.need_parent(): return
             return self.send_json(update_apply(reboot=bool(data.get("reboot", True))))
+        if path == "/api/photos/generate":
+            return self.send_json(make_photo_art(data.get("prompt", "")))
         if path == "/api/photos/upload":
             raw = str(data.get("data", ""))
             m = re.match(r"data:image/(jpeg|png|gif|webp);base64,(.+)", raw, re.S)
@@ -723,7 +801,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/ai":
             prompt = str(data.get("prompt", ""))[:1000].strip()
             if not kinder_ok(prompt):
-                return self.send_json({"reply": KINDER})
+                return self.send_json({"reply": KINDER, "blocked": True})
             if not prompt:
                 return self.send_json({"reply": "Ask me something, or say “make me a game about…”!"})
             if re.search(r"\b(make|build|create)\b.*\b(app|game)\b", prompt, re.I):

@@ -1,226 +1,198 @@
-#!/bin/bash
-# NookOS preinstalled disk image (UTM ARM64): NO installer at all.
-# Boot the image -> Nook setup screens. Headless Debian base underneath,
-# native GTK Nook UI, no Chromium.
+#!/usr/bin/env bash
+# NookOS preinstalled ARM64 disk image builder (no installer, no loop devices).
+# Output: ../nookos-arm64.qcow2  (GPT: 512M ESP + ext4 root, first boot = Nook setup)
 set -euo pipefail
+export PATH="/tmp/tools/usr/bin:/tmp/tools/usr/sbin:$PATH"
+export LD_LIBRARY_PATH="/tmp/tools/usr/lib/x86_64-linux-gnu:/tmp/tools/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
 cd "$(dirname "$0")"
-NOOKOS_DIR="$(cd .. && pwd)"
-WORK="$PWD/work"
+WORK="$PWD/work"; mkdir -p "$WORK"
+OVERLAY="$PWD/../overlay"
+OUT="$PWD/../nookos-arm64.qcow2"
 ROOTFS="$WORK/rootfs"
-RAW="$WORK/nookos-arm64.raw"
-OUT="$NOOKOS_DIR/nookos-arm64.qcow2"
-VERSION="10.0.0"
-mkdir -p "$WORK"
+FINAL="$WORK/rootfs-final"
+ESP_DIR="$WORK/esp"
+IMG="$WORK/nookos.raw"
+ESP_IMG="$WORK/esp.img"
+ROOT_IMG="$WORK/root.img"
+ROOT_SIZE_GB=12
 
-# --- qemu binfmt for arm64 chroot (per mount-namespace, do it here) ---
-if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
-  mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc 2>/dev/null || true
-  cat /usr/lib/binfmt.d/qemu-aarch64.conf > /proc/sys/fs/binfmt_misc/register 2>/dev/null || true
-fi
-ls /proc/sys/fs/binfmt_misc/
+# binfmt for arm64 chroot
+mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc 2>/dev/null || true
+sed 's|/usr/libexec/qemu-binfmt/aarch64-binfmt-P|/tmp/tools/usr/bin/qemu-aarch64-static|' /tmp/tools/usr/lib/binfmt.d/qemu-aarch64.conf > /proc/sys/fs/binfmt_misc/register 2>/dev/null || true
 
-# --- 1. arm64 rootfs via mmdebstrap ---
 if [ ! -f "$WORK/rootfs.done" ]; then
-  rm -rf "$ROOTFS"
-  mmdebstrap --architectures=arm64 --components=main,non-free-firmware \
-    --variant=minbase --mode=root \
-    --include=systemd,systemd-sysv,dbus,udev,kmod,initramfs-tools,linux-image-arm64,grub-efi-arm64-bin,grub-common,e2fsprogs,dosfstools,fdisk,cloud-guest-utils,locales,tzdata,console-setup,keyboard-configuration,openssh-server,sudo,cage,seatd,python3,python3-gi,gir1.2-gtk-4.0,plymouth,plymouth-themes,network-manager,avahi-daemon,curl,ca-certificates,fonts-dejavu-core,librsvg2-common,iw,wpasupplicant,iproute2,iputils-ping,vim-tiny,less,firmware-linux-free \
-    trixie "$ROOTFS" http://deb.debian.org/debian
-  touch "$WORK/rootfs.done"
+  echo "rootfs not ready - run mmdebstrap stage first" >&2; exit 1
 fi
 echo "rootfs size:"; du -sh "$ROOTFS"
 test ! -e "$ROOTFS/usr/bin/chromium" && echo "no chromium binary: OK"
 
-# --- 2. disk image: GPT, ESP 512M + ext4 root (16G sparse) ---
-rm -f "$RAW"
-truncate -s 16G "$RAW"
-parted -s "$RAW" mklabel gpt \
-  mkpart ESP fat32 1MiB 513MiB set 1 esp on \
-  mkpart root ext4 513MiB 100%
-LOOP="$(losetup -f --show -P "$RAW")"
-echo "loop=$LOOP"
-cleanup() {
-  umount "$WORK/mnt/boot/efi" 2>/dev/null || true
-  umount "$WORK/mnt/dev/pts" 2>/dev/null || true
-  umount "$WORK/mnt/dev" 2>/dev/null || true
-  umount "$WORK/mnt/proc" 2>/dev/null || true
-  umount "$WORK/mnt/sys" 2>/dev/null || true
-  umount "$WORK/mnt/run" 2>/dev/null || true
-  umount "$WORK/mnt" 2>/dev/null || true
-  losetup -d "$LOOP" 2>/dev/null || true
-}
-trap cleanup EXIT
-mkfs.vfat -F 32 -n NOOKOS_EFI "${LOOP}p1" >/dev/null
-mkfs.ext4 -q -L nookos-root "${LOOP}p2"
-ROOT_UUID="$(blkid -s UUID -o value "${LOOP}p2")"
-ESP_UUID="$(blkid -s UUID -o value "${LOOP}p1")"
-echo "root UUID=$ROOT_UUID esp UUID=$ESP_UUID"
-mkdir -p "$WORK/mnt"
-mount "${LOOP}p2" "$WORK/mnt"
-mkdir -p "$WORK/mnt/boot/efi"
-mount "${LOOP}p1" "$WORK/mnt/boot/efi"
-rsync -aHAX --exclude=/proc/* --exclude=/sys/* --exclude=/dev/* --exclude=/run/* \
-  "$ROOTFS"/ "$WORK/mnt"/
-M="$WORK/mnt"
+# fresh final copy
+rm -rf "$FINAL" "$ESP_DIR"
+rsync -a "$ROOTFS/" "$FINAL/"
+cp -a "$OVERLAY/." "$FINAL/"
 
-# --- 3. Nook overlay + identity (same as v9 late.sh, minus installer) ---
-cp -r "$NOOKOS_DIR/overlay/opt/nookos" "$M/opt/"
-mkdir -p "$M/srv"; cp -r "$NOOKOS_DIR/overlay/srv/nook-site" "$M/srv/"
-cp "$NOOKOS_DIR"/overlay/etc/systemd/system/nookos-*.service "$M/etc/systemd/system/"
-mkdir -p "$M/usr/share/plymouth/themes" "$M/etc/sudoers.d"
-cp -r "$NOOKOS_DIR/overlay/usr/share/plymouth/themes/nookos" "$M/usr/share/plymouth/themes/"
-cp "$NOOKOS_DIR/overlay/etc/sudoers.d/nookos-network" "$M/etc/sudoers.d/"
-chmod 440 "$M/etc/sudoers.d/nookos-network"
-echo "$VERSION" > "$M/opt/nookos/VERSION"
-cat > "$M/etc/os-release" <<EOF
-PRETTY_NAME="NookOS $VERSION"
-NAME="NookOS"
-VERSION_ID="$VERSION"
-VERSION="$VERSION"
-ID=nookos
-ID_LIKE=debian
-HOME_URL="https://nook.luminoai.pro/"
-SUPPORT_URL="https://nook.luminoai.pro/"
-EOF
-printf 'DISTRIB_ID=NookOS\nDISTRIB_RELEASE=%s\nDISTRIB_DESCRIPTION="NookOS %s"\n' "$VERSION" "$VERSION" > "$M/etc/lsb-release"
-echo nook > "$M/etc/hostname"
-grep -q "127.0.1.1.*nook" "$M/etc/hosts" || echo "127.0.1.1 nook" >> "$M/etc/hosts"
-printf 'auto lo\niface lo inet loopback\n' > "$M/etc/network/interfaces"
-mkdir -p "$M/etc/NetworkManager/conf.d"
-printf '[main]\nplugins=keyfile\n[ifupdown]\nmanaged=true\n' > "$M/etc/NetworkManager/conf.d/10-nookos.conf"
-printf 'NookOS Linux. Log in as nook. Ctrl+Alt+F1 goes back to Nook.\n\n' > "$M/etc/issue"
-cat > "$M/etc/fstab" <<EOF
-UUID=$ROOT_UUID / ext4 defaults,noatime 0 1
-UUID=$ESP_UUID /boot/efi vfat umask=0077 0 1
-EOF
-# --- Ollama local AI (preinstalled, model preloaded, no cloud) ---
+# Ollama (arm64) + model, local only
 if [ -f "$WORK/ollama-linux-arm64.tar.zst" ]; then
-  tar --zstd -xf "$WORK/ollama-linux-arm64.tar.zst" -C "$M/usr"
-  # prune other-GPU runner libs; keep CPU + Jetson (production target)
-  rm -rf "$M/usr/lib/ollama/cuda_v12" "$M/usr/lib/ollama/cuda_v13" 2>/dev/null || true
-  mkdir -p "$M/var/lib/ollama/models"
-  cp -r "$WORK/ollama-models/." "$M/var/lib/ollama/models/"
-  cat > "$M/etc/systemd/system/ollama.service" <<'EOF2'
+  tar --zstd -xf "$WORK/ollama-linux-arm64.tar.zst" -C "$FINAL/usr"
+  rm -rf "$FINAL/usr/lib/ollama/cuda_v13"
+  mkdir -p "$FINAL/var/lib/ollama/models"
+  cp -a "$WORK/ollama-models/." "$FINAL/var/lib/ollama/models/"
+  cat > "$FINAL/etc/systemd/system/ollama.service" <<'EOF'
 [Unit]
 Description=Ollama local AI (NookOS)
 After=network.target
 [Service]
+ExecStart=/usr/bin/ollama serve
 User=ollama
 Group=ollama
-ExecStart=/usr/bin/ollama serve
+Restart=always
+RestartSec=3
 Environment=HOME=/var/lib/ollama
 Environment=OLLAMA_HOST=127.0.0.1:11434
 Environment=OLLAMA_MODELS=/var/lib/ollama/models
-Restart=always
-RestartSec=3
 [Install]
 WantedBy=multi-user.target
-EOF2
-  echo "ollama installed:"; du -sh "$M/usr/lib/ollama" "$M/var/lib/ollama" 2>/dev/null || true
-else
-  echo "WARNING: ollama tarball missing, AI will use template fallback"
-fi
-# grow root partition/filesystem if the UTM disk is enlarged later
-cat > "$M/opt/nookos/scripts/grow-root.sh" <<'EOF'
-#!/bin/bash
-ROOT_DEV="$(findmnt -n -o SOURCE /)"
-DISK="/dev/$(lsblk -n -o PKNAME "$ROOT_DEV")"
-PART="$(lsblk -n -o PARTN "$ROOT_DEV")"
-growpart "$DISK" "$PART" || true
-resize2fs "$ROOT_DEV" || true
 EOF
-chmod +x "$M/opt/nookos/scripts/"*.sh
-cat > "$M/etc/systemd/system/nookos-grow-root.service" <<'EOF'
+  echo "ollama + llama3.2:1b installed"
+fi
+
+# identity + fstab (UUIDs generated first, baked into mkfs)
+ROOT_UUID=$(cat /proc/sys/kernel/random/uuid)
+ESP_UUID=$(printf '%04X%04X' $RANDOM $RANDOM)
+cat > "$FINAL/etc/fstab" <<EOF
+UUID=$ROOT_UUID / ext4 defaults,noatime 0 1
+UUID=${ESP_UUID:0:4}-${ESP_UUID:4:4} /boot/efi vfat umask=0077 0 1
+EOF
+cat > "$FINAL/etc/os-release" <<'EOF'
+PRETTY_NAME="NookOS 10.0.0"
+NAME="NookOS"
+VERSION_ID="10.0.0"
+VERSION="10.0.0"
+ID=nookos
+ID_LIKE=debian
+HOME_URL="https://github.com/palkipl/nookos"
+EOF
+echo nook > "$FINAL/etc/hostname"
+printf '127.0.0.1 localhost\n127.0.1.1 nook\n' > "$FINAL/etc/hosts"
+mkdir -p "$FINAL/etc/NetworkManager/conf.d"
+printf '[main]\nplugins=keyfile\n[device]\nwifi.scan-rand-mac-address=no\n' > "$FINAL/etc/NetworkManager/conf.d/nookos.conf"
+printf '\nNookOS 10.0.0 - your own little corner of the internet\n\n' > "$FINAL/etc/issue"
+mkdir -p "$FINAL/boot/efi"
+# grow-root service (if UTM disk enlarged)
+cat > "$FINAL/etc/systemd/system/nookos-grow-root.service" <<'EOF'
 [Unit]
-Description=Grow NookOS root filesystem to fill the disk
-After=systemd-remount-fs.service
-Before=nookos-server.service nookos-kiosk.service
+Description=Grow NookOS root filesystem to fill disk
+After=local-fs.target
 [Service]
 Type=oneshot
-ExecStart=/opt/nookos/scripts/grow-root.sh
-SuccessExitStatus=0 1
+ExecStart=/bin/bash -c 'ROOTDEV=$(findmnt -no SOURCE /); DISK=/dev/$(lsblk -no PKNAME $ROOTDEV); PART=$(echo $ROOTDEV | grep -o "[0-9]*$"); growpart $DISK $PART || true; resize2fs $ROOTDEV || true'
 [Install]
 WantedBy=multi-user.target
 EOF
 
-# --- 4. configure inside arm64 chroot ---
-mount --bind /dev "$M/dev"; mount --bind /dev/pts "$M/dev/pts"
-mount -t proc proc "$M/proc"; mount -t sysfs sys "$M/sys"
-mount -t tmpfs tmpfs "$M/run"
-cp /etc/resolv.conf "$M/etc/resolv.conf" || true
-cat > "$M/tmp/configure.sh" <<'EOF'
-#!/bin/bash
-set -x
+# chroot configure
+mkdir -p "$FINAL/dev/pts" "$FINAL/proc" "$FINAL/sys"
+mount -t proc proc "$FINAL/proc"; mount -t devpts devpts "$FINAL/dev/pts"
+cp /etc/resolv.conf "$FINAL/etc/resolv.conf"
+mkdir -p "$FINAL/tmp/debs"; cp "$WORK"/debs/*.deb "$FINAL/tmp/debs/" 2>/dev/null || true
+cleanup(){ umount "$FINAL/dev/pts" "$FINAL/proc" 2>/dev/null || true; }
+trap cleanup EXIT
+chroot "$FINAL" /bin/bash <<'CHROOT'
+set -e
 export DEBIAN_FRONTEND=noninteractive
-echo "en_US.UTF-8 UTF-8" > /etc/locale.gen
-locale-gen en_US.UTF-8 || true
-echo "LANG=en_US.UTF-8" > /etc/locale.conf
+dpkg -i /tmp/debs/*.deb || apt-get install -y -qq --no-install-recommends librsvg2-common zstd
+echo "en_US.UTF-8 UTF-8" > /etc/locale.gen; locale-gen en_US.UTF-8
 ln -sf /usr/share/zoneinfo/America/Los_Angeles /etc/localtime
-echo "America/Los_Angeles" > /etc/timezone
-id nook || useradd -m -s /bin/bash nook
+id nook >/dev/null 2>&1 || useradd -m -s /bin/bash nook
 echo "nook:nook1234" | chpasswd
-usermod -aG sudo,video,render,input,seat,netdev nook || true
-id ollama || useradd -r -d /var/lib/ollama -s /usr/sbin/nologin ollama
-mkdir -p /var/lib/ollama/models
-chown -R ollama:ollama /var/lib/ollama
-apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends librsvg2-common || true
-chown -R nook:nook /opt/nookos /srv/nook-site /home/nook
-rm -rf /opt/nookos/data
-# native shell + server on boot; firstboot installer service NOT enabled
-systemctl enable nookos-server.service nookos-kiosk.service nookos-grow-root.service nookos-auto-update.timer ollama.service NetworkManager avahi-daemon ssh seatd getty@tty2.service || systemctl enable nookos-server.service nookos-kiosk.service nookos-grow-root.service NetworkManager avahi-daemon ssh seatd getty@tty2.service
+usermod -aG sudo,video,render,input,netdev nook
+getent group seat >/dev/null && usermod -aG seat nook || true
+id ollama >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d /var/lib/ollama ollama
+chown -R ollama:ollama /var/lib/ollama 2>/dev/null || true
+chown -R nook:nook /opt/nookos/data 2>/dev/null || true
+chmod 440 /etc/sudoers.d/nookos-network 2>/dev/null || true
+systemctl enable nookos-server.service nookos-kiosk.service nookos-grow-root.service nookos-auto-update.timer NetworkManager.service avahi-daemon.service ssh.service seatd.service ollama.service getty@tty2.service 2>/dev/null || true
 systemctl disable nookos-firstboot.service 2>/dev/null || true
 systemctl set-default multi-user.target
 plymouth-set-default-theme nookos || true
-update-initramfs -u -k all
-apt-get clean || true
-rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
-rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
-: > /etc/machine-id
-rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed
-find /var/log -type f -delete 2>/dev/null || true
-EOF
-chroot "$M" /bin/bash /tmp/configure.sh
-rm -f "$M/tmp/configure.sh" "$M/etc/resolv.conf"
-ln -sf ../run/systemd/resolve/stub-resolv.conf "$M/etc/resolv.conf" 2>/dev/null || true
+sed -i 's/^COMPRESS=.*/COMPRESS=zstd/' /etc/initramfs-tools/initramfs.conf || true
+update-initramfs -u
+apt-get clean
+rm -f /etc/ssh/ssh_host_* /etc/machine-id /var/lib/dbus/machine-id
+rm -rf /var/log/* /var/cache/apt/archives/*.deb
+touch /etc/machine-id
+CHROOT
+cleanup; trap - EXIT
+# first boot = setup: no config
+rm -f "$FINAL/opt/nookos/data/config.json"
+rm -f "$FINAL/etc/resolv.conf"; ln -sf /run/NetworkManager/resolv.conf "$FINAL/etc/resolv.conf" || true
 
-# --- 5. GRUB EFI (removable path, no NVRAM needed in UTM) ---
-mkdir -p "$M/boot/grub" "$M/boot/efi/EFI/BOOT"
-cat > "$M/boot/grub/grub.cfg" <<EOF
-set timeout=1
+# GRUB EFI (built in chroot, embedded config finds root by UUID)
+KVER=$(basename "$FINAL"/boot/vmlinuz-* | sed 's/vmlinuz-//')
+echo "kernel $KVER root $ROOT_UUID"
+mkdir -p "$ESP_DIR/EFI/BOOT" "$FINAL/boot/grub"
+cat > "$FINAL/boot/grub/grub.cfg" <<EOF
+set timeout=0
 set default=0
 insmod part_gpt
 insmod ext2
-search --fs-uuid $ROOT_UUID --set=root
+search --no-floppy --fs-uuid --set=root $ROOT_UUID
 menuentry "NookOS" {
-  linux /vmlinuz root=UUID=$ROOT_UUID ro quiet splash console=tty0
-  initrd /initrd.img
+  linux /boot/vmlinuz-$KVER root=UUID=$ROOT_UUID ro quiet splash loglevel=3 systemd.show_status=false console=tty1
+  initrd /boot/initrd.img-$KVER
 }
 EOF
-cat > "$WORK/embed.cfg" <<EOF
-search --fs-uuid $ROOT_UUID --set=root
-configfile /boot/grub/grub.cfg
+cat > "$WORK/grub-embedded.cfg" <<EOF
+insmod part_gpt
+insmod ext2
+search --no-floppy --fs-uuid --set=root $ROOT_UUID
+set prefix=(\$root)/boot/grub
+configfile \$prefix/grub.cfg
 EOF
-cp "$WORK/embed.cfg" "$M/tmp/embed.cfg"
-chroot "$M" grub-mkimage -O arm64-efi -o /boot/efi/EFI/BOOT/BOOTAA64.EFI \
-  -c /tmp/embed.cfg -p /boot/grub \
-  part_gpt part_msdos fat ext2 normal search search_fs_uuid linux echo configfile ls cat test sleep
-rm -f "$M/tmp/embed.cfg"
-ls -lh "$M/boot/efi/EFI/BOOT/BOOTAA64.EFI" "$M/vmlinuz" "$M/initrd.img"
-file "$M/boot/efi/EFI/BOOT/BOOTAA64.EFI" || true
-echo "--- enabled units ---"
-ls "$M/etc/systemd/system/multi-user.target.wants/"
-test ! -e "$M/etc/systemd/system/multi-user.target.wants/nookos-firstboot.service" && echo "firstboot NOT enabled: OK"
-grep -ri chromium "$M/var/lib/dpkg/status" && echo "CHROMIUM FOUND" || echo "no chromium package: OK"
-test ! -e "$M/opt/nookos/data/config.json" && echo "no setup config (first boot = setup): OK"
+mount -t proc proc "$FINAL/proc"
+cp "$WORK/grub-embedded.cfg" "$FINAL/tmp/grub-embedded.cfg"
+chroot "$FINAL" grub-mkimage -O arm64-efi -p /boot/grub -o /tmp/BOOTAA64.EFI -c /tmp/grub-embedded.cfg part_gpt ext2 fat search search_fs_uuid configfile normal linux echo test ls cat
+umount "$FINAL/proc"
+cp "$FINAL/tmp/BOOTAA64.EFI" "$ESP_DIR/EFI/BOOT/BOOTAA64.EFI"
+ls -lh "$ESP_DIR/EFI/BOOT/BOOTAA64.EFI"
 
-sync
-cleanup; trap - EXIT
+# ESP image via mtools
+rm -f "$ESP_IMG"; truncate -s 512M "$ESP_IMG"
+mkfs.vfat -F 32 -n NOOKOS --invariant -i "$ESP_UUID" "$ESP_IMG" >/dev/null
+export MTOOLS_SKIP_CHECK=1
+mmd -i "$ESP_IMG" ::EFI ::EFI/BOOT
+mcopy -i "$ESP_IMG" "$ESP_DIR/EFI/BOOT/BOOTAA64.EFI" ::EFI/BOOT/BOOTAA64.EFI
+mdir -i "$ESP_IMG" -s ::
 
-# --- 6. compress to qcow2 for UTM import ---
-qemu-img convert -c -O qcow2 "$RAW" "$OUT"
+# root ext4 image populated from directory (no mount needed)
+rm -f "$ROOT_IMG"; truncate -s ${ROOT_SIZE_GB}G "$ROOT_IMG"
+mkfs.ext4 -q -L nookos-root -U "$ROOT_UUID" -d "$FINAL" "$ROOT_IMG"
+echo "root image done"; du -h "$ROOT_IMG"
+
+# assemble GPT raw
+rm -f "$IMG"; truncate -s $((512 + ROOT_SIZE_GB*1024 + 64))M "$IMG"
+parted -s "$IMG" mklabel gpt
+parted -s "$IMG" mkpart ESP fat32 1MiB 513MiB
+parted -s "$IMG" set 1 esp on
+parted -s "$IMG" mkpart root ext4 513MiB 100%
+dd if="$ESP_IMG" of="$IMG" bs=1M seek=1 conv=notrunc status=none
+dd if="$ROOT_IMG" of="$IMG" bs=1M seek=513 conv=notrunc status=none
+parted -s "$IMG" print
+
+# verify inside final rootfs
+for s in nookos-server nookos-kiosk nookos-auto-update.timer ollama NetworkManager ssh seatd; do
+  ls "$FINAL/etc/systemd/system/"*.wants/$s* >/dev/null 2>&1 && echo "enabled: $s" || echo "MISSING enable: $s"
+done
+test ! -e "$FINAL/etc/systemd/system/multi-user.target.wants/nookos-firstboot.service" && echo "firstboot not enabled: OK"
+test -f "$FINAL/opt/nookos/shell/icons/home.svg" && echo "icons: OK"
+test -x "$FINAL/usr/bin/ollama" && echo "ollama binary: OK"
+test -f "$FINAL/var/lib/ollama/models/manifests/registry.ollama.ai/library/llama3.2/1b" && echo "model manifest: OK"
+test ! -e "$FINAL/opt/nookos/data/config.json" && echo "first boot setup (no config): OK"
+grep -rqi chromium "$FINAL/etc/systemd/system/nookos-kiosk.service" && echo "CHROMIUM FOUND" || echo "kiosk no chromium: OK"
+
+qemu-img convert -c -O qcow2 "$IMG" "$OUT"
 qemu-img check "$OUT"
 qemu-img info "$OUT"
-sfdisk -l "$RAW"
 sha256sum "$OUT" | tee "$OUT.sha256"
 ls -lh "$OUT"
-echo "DONE $OUT"
+echo "BUILD DONE"
