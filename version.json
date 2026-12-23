@@ -1,7 +1,7 @@
 {
   "channel": "stable",
-  "notes": "NookOS 12.0.0: smarter real AI models, setup that finds your internet by itself, and lots of polish. Nook updates itself quietly in the background.",
-  "payload_url": "https://github.com/palkipl/nookos/releases/download/v12.0.0/nookos-payload-12.0.0.tar.gz",
-  "sha256": "46e52349d89c8468e211bb144979c8bdf7962fa6353eb1b10e8a1778a433eb73",
-  "version": "12.0.0"
+  "notes": "NookOS now installs on the real Nook box too, with the same home screen and AI brains.",
+  "payload_url": "https://github.com/palkipl/nookos/releases/download/v12.1.0/nookos-payload-12.1.0.tar.gz",
+  "sha256": "a12f3ef11bada936cafa9ccb595f668db6a6a0e236a8225ed7fd88abc39348c1",
+  "version": "12.1.0"
 }
