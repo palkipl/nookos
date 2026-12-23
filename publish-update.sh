@@ -110,11 +110,12 @@ with tempfile.TemporaryDirectory() as td:
     if not src.exists():
         src = pathlib.Path(td)
     assert (src / "shell/nook_shell.py").exists() or (src / "shell/index.html").exists(), "shell missing"
-    for f in ("shell/nook_shell.py", "server/nookos_server.py"):
-        if (src / f).exists():
-            py_compile.compile(str(src / f), doraise=True)
     assert not (src / "data").exists(), "data/ must not ship in a payload"
     assert not list(src.rglob("__pycache__")), "__pycache__ must not ship"
+    for f in ("shell/nook_shell.py", "server/nookos_server.py"):
+        if (src / f).exists():
+            # cfile outside the tree so py_compile does not create __pycache__ in it
+            py_compile.compile(str(src / f), cfile=str(pathlib.Path(td) / "check.pyc"), doraise=True)
     print("    structure + py_compile: OK")
 PY
 
