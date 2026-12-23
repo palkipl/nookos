@@ -1,0 +1,26 @@
+{
+  "channel": "installer",
+  "version": "12.1.0",
+  "notes": "System payload for the small NookOS net installer. Separate from the update channel.",
+  "total_size": 3087636480,
+  "parts": [
+    {
+      "file": "nookos-installer-payload-12.1.0.tar.part-00",
+      "size": 1258291200,
+      "sha256": "43ca8fa4e95a859a6e977648e6f99b720e16a84032f6276349b2980cc85f6ebc",
+      "url": "https://github.com/palkipl/nookos/releases/download/installer-12.1.0/nookos-installer-payload-12.1.0.tar.part-00"
+    },
+    {
+      "file": "nookos-installer-payload-12.1.0.tar.part-01",
+      "size": 1258291200,
+      "sha256": "c1147ffa25c4ab58a6a0ff84aaa6a6e3fe64876fac88850df9cd200612a59f31",
+      "url": "https://github.com/palkipl/nookos/releases/download/installer-12.1.0/nookos-installer-payload-12.1.0.tar.part-01"
+    },
+    {
+      "file": "nookos-installer-payload-12.1.0.tar.part-02",
+      "size": 571054080,
+      "sha256": "7651aca40d08e8d44b4a962da879b11ce0e6925561aa6b7ba7aee4bfb83f0f23",
+      "url": "https://github.com/palkipl/nookos/releases/download/installer-12.1.0/nookos-installer-payload-12.1.0.tar.part-02"
+    }
+  ]
+}

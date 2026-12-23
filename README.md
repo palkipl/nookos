@@ -178,3 +178,22 @@ dock always visible, Files app removed, Ollama + llama3.2:1b preloaded
 auto-install on first Start with progress bar, background GitHub
 auto-updates (repo must be pushed first - see nookos-repo/PUSH.md).
 Not boot-tested yet - structure-verified only.
+
+## Two download channels (installer vs updates)
+
+NookOS uses two separate channels in this repo. They never mix:
+
+1. **Installer channel** — `installer.json` (repo root) + `installer-*`
+   releases. The small net installer (under 1 GB, boots from USB on a
+   Jetson Orin Nano) reads only `installer.json`, downloads the system
+   payload parts listed there, verifies each part's sha256, and installs
+   NookOS onto the NVMe SSD. Only used at install time.
+2. **Update channel** — `version.json` (repo root) + `v*` releases.
+   A Nook that is already running checks only `version.json` and pulls
+   the small update payload. Only used after install.
+
+Installer payload parts are one tar split into <2 GB pieces
+(`pool/` + `dists/` + the generic-hwe layer from the Jetson ISO).
+Update payloads are the small shell/server tarball from
+`publish-update.sh`. Different manifests, different releases,
+different versioning.
