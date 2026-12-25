@@ -5,3 +5,4 @@
 *.img.xz
 image-build/work/
 __pycache__/
+iso-parts/nookos-fixed.part-*

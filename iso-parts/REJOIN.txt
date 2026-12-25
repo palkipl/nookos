@@ -1,0 +1,5 @@
+Rejoin the parts into one ISO:
+  Mac/Linux:  cat nookos-fixed.part-* > nookos-net-installer-12.1.0-fixed-arm64.iso
+  Windows:    copy /b nookos-fixed.part-00+nookos-fixed.part-01+... nookos-net-installer-12.1.0-fixed-arm64.iso
+Check: the rejoined file's SHA-256 should be 3c13d97f75094901c07213d63cefb2e4dc6c0d9437d099bc093ba7b720afcee8
+Each part's checksum is listed in SHA256SUMS.txt.
