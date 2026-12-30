@@ -1,0 +1,25 @@
+{
+  "channel": "stub",
+  "version": "12.1.0-stub1",
+  "notes": "Flash-once stub: newest installer code. Update files + sha256 here to ship a fix without reflashing.",
+  "files": [
+    {
+      "file": "nook_net_install.py",
+      "size": 108336,
+      "sha256": "dd6bb7cd3a004585e085465067c3e3bf40fd5b2b8611e9c092159634ebad0662",
+      "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nook_net_install.py"
+    },
+    {
+      "file": "nook_preseed_wrap.sh",
+      "size": 4212,
+      "sha256": "06b52ef360fc5ef4a95fce7252493586eccbb36e8a89205ff8305d7b8131115b",
+      "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nook_preseed_wrap.sh"
+    },
+    {
+      "file": "nookos-jetson-install.sh",
+      "size": 4334,
+      "sha256": "bee9e7281a2af6a6f04ceaade04fe6d34785fa194adee8957d86bfb487b5402a",
+      "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nookos-jetson-install.sh"
+    }
+  ]
+}
