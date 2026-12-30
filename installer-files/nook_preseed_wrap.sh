@@ -59,6 +59,29 @@ if [ -e /dev/zram0 ] && ! grep -q zram /proc/swaps 2>/dev/null; then
 fi
 free -m >>"$LOG" 2>&1 || true
 say "Preparing the installer..."
+# 2026-12-30 real Jetson (Show problems photos): subiquity died at
+# load_autoinstall_config with AutoinstallValidationError "Malformed
+# autoinstall in 'updates' section", instance 'none'. This subiquity
+# only accepts updates: security|all -- "none" is not in the enum.
+# The template on the stick says `updates: none` (added to stop
+# update downloads during install), so every install since then sat
+# in ERROR state behind the cover screen. Rewrite to "security"
+# (the default) in the template before preseed runs AND in the
+# generated /autoinstall.yaml after: apt disable_suites already
+# disables the security suite and fallback is offline-install, so
+# no update download happens either way. Advisory: never fail here.
+fix_updates() {
+    for f in "$@"; do
+        [ -f "$f" ] || continue
+        if grep -q '^updates:[[:space:]]*none[[:space:]]*$' "$f" 2>/dev/null; then
+            sed -i 's/^updates:[[:space:]]*none[[:space:]]*$/updates: security/' "$f" 2>/dev/null \
+                && echo "fixed updates:none -> security in $f" >>"$LOG" \
+                || echo "WARNING could not fix updates in $f" >>"$LOG"
+        fi
+    done
+}
+fix_updates /ai/jetsoniso_orin-ai.yaml /ai/jetsoniso_thor-ai.yaml \
+            /ai/other-ai.yaml /ai/kvm-ai.yaml /autoinstall.yaml
 verify() {
     [ -s /autoinstall.yaml ] || return 1
     python3 -c 'import yaml,sys; yaml.safe_load(open("/autoinstall.yaml"))' >>"$LOG" 2>&1 || return 1
@@ -71,6 +94,7 @@ for attempt in 1 2 3; do
     bash /ai/preseed.sh jetsoniso >>"$LOG" 2>&1
     rc=$?
     echo "preseed rc=$rc" >>"$LOG"
+    fix_updates /autoinstall.yaml
     if verify; then
         echo "preseed verified on attempt $attempt (rc=$rc)" >>"$LOG"
         # Preparation succeeded: clear any crash reports it left
