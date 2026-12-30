@@ -2267,9 +2267,16 @@ def connect_cable_quick():
     run_log("modprobe r8168 2>/dev/null; modprobe r8126 2>/dev/null; "
             "modprobe r8169 2>/dev/null; true", timeout=20)
     wired = wired_ifaces()
+    log(f"stub: wired ifaces={wired}")
     for iface in wired:
         sh(f"ip link set dev {iface} up 2>/dev/null")
-    time.sleep(3)
+    # Realtek link negotiation can take well over 3s; the old 3s
+    # wait saw no carrier and silently skipped the whole check
+    # (2026-12-30: user never saw the checking screen).
+    for _ in range(20):
+        if any(carrier(i) or has_ipv4(i) for i in wired):
+            break
+        time.sleep(1)
     for iface in wired:
         if not (carrier(iface) or has_ipv4(iface)):
             continue
@@ -2286,8 +2293,18 @@ def self_update():
     if os.environ.get("NOOK_STUB_UPDATED"):
         log("stub: already running newest installer")
         return
+    # Always show this screen, even if the cable check then
+    # fails: silently skipping hid the whole stub check.
     banner("Checking for the newest installer",
-           "One moment - making sure you have the latest fix.")
+           "Plug in the internet cable. One moment - "
+           "making sure you have the latest fix.")
+    time.sleep(2)
+    if not connect_cable_quick():
+        banner("Using the installer on this stick",
+               "No cable internet found for the update check. "
+               "Continuing anyway.")
+        time.sleep(3)
+        return
     try:
         ensure_dns(); sync_time()
         ctx = ssl_context()
@@ -2328,16 +2345,19 @@ def self_update():
         if changed_main:
             banner("Newest installer found",
                    "Starting it now. No need to flash again.")
-            time.sleep(1)
+            time.sleep(2)
             os.environ["NOOK_STUB_UPDATED"] = "1"
             close_gui()
             os.execv(sys.executable,
                      [sys.executable, "/run/nook-latest/nook_net_install.py"])
+        banner("Installer is up to date",
+               "You have the newest installer. Continuing.")
+        time.sleep(2)
     except Exception as e:
         log(f"stub: check failed, using bundled installer: {e}")
         banner("Using the installer on this stick",
                "Could not check for a newer one. Continuing anyway.")
-        time.sleep(1)
+        time.sleep(3)
 
 
 def main():
@@ -2347,8 +2367,7 @@ def main():
             gui_welcome()
         except Exception as e:
             _gui_fail_off(f"welcome {e}")
-    if connect_cable_quick():
-        self_update()
+    self_update()
     memory_headroom()
     disks = list_nvmes()
     if GUI is not None and len(disks) > 1:
