@@ -2259,6 +2259,29 @@ def _file_sha(path):
         return _sha256_bytes(open(path, "rb").read())
     except OSError:
         return ""
+def connect_cable_quick():
+    """Stub update check is cable-only (user: just do cable so it
+    doesn't take too long). No Wi-Fi picker for the update check;
+    if no cable, skip the check and use the bundled installer.
+    The install itself still offers Wi-Fi later via connect_network."""
+    run_log("modprobe r8168 2>/dev/null; modprobe r8126 2>/dev/null; "
+            "modprobe r8169 2>/dev/null; true", timeout=20)
+    wired = wired_ifaces()
+    for iface in wired:
+        sh(f"ip link set dev {iface} up 2>/dev/null")
+    time.sleep(3)
+    for iface in wired:
+        if not (carrier(iface) or has_ipv4(iface)):
+            continue
+        if has_ipv4(iface) or dhcp_round(iface, 1):
+            ok, reason = internet_ok(iface)
+            if ok:
+                log(f"stub: cable online on {iface}")
+                return iface
+            log(f"stub: cable not usable on {iface}: {reason}")
+    log("stub: no working cable, skipping update check")
+    return None
+
 def self_update():
     if os.environ.get("NOOK_STUB_UPDATED"):
         log("stub: already running newest installer")
@@ -2324,8 +2347,8 @@ def main():
             gui_welcome()
         except Exception as e:
             _gui_fail_off(f"welcome {e}")
-    connect_network()
-    self_update()
+    if connect_cable_quick():
+        self_update()
     memory_headroom()
     disks = list_nvmes()
     if GUI is not None and len(disks) > 1:
@@ -2365,6 +2388,7 @@ def main():
         out("   The USB stick you booted from will not be touched.")
         out("   or turn the Jetson off now to cancel.")
         wait_enter("Press ENTER to erase and install")
+    connect_network()
     manifest = fetch_manifest()
     root = download_and_unpack(manifest)
     mount_payload(root)

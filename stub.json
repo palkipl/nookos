@@ -1,12 +1,12 @@
 {
   "channel": "stub",
   "version": "12.1.0-stub1",
-  "notes": "Flash-once stub: newest installer code. Update files + sha256 here to ship a fix without reflashing.",
+  "notes": "Flash-once stub: newest installer code, fetched over cable/Ethernet only. Update files + sha256 here to ship a fix without reflashing.",
   "files": [
     {
       "file": "nook_net_install.py",
-      "size": 108336,
-      "sha256": "dd6bb7cd3a004585e085465067c3e3bf40fd5b2b8611e9c092159634ebad0662",
+      "size": 109351,
+      "sha256": "69244c26161644a7790c6d57e7aab04b07d2f2c7d6b8dd46edea21b97f3b2552",
       "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nook_net_install.py"
     },
     {
