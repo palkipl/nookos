@@ -2605,12 +2605,12 @@ def cover_mode():
     log_paths=("/var/log/installer/subiquity-server-debug.log",
                "/var/log/installer/subiquity-client-debug.log",
                "/var/log/installer/curtin-install.log",
-               "/run/nook-preseed.log")
+               "/run/nook-preseed.log","/run/nook-hook.log")
     log_offsets={}
     for lp in log_paths:
         try: log_offsets[lp]=os.path.getsize(lp)
         except OSError: log_offsets[lp]=0
-    signal_since=None; fatal=False; last_log_growth=time.time()
+    signal_since=None; fatal=False; last_log_growth=time.time(); snooze_until=0
     friendly="Getting the installer ready"; stalled=False
     while True:
         stage="installing"
@@ -2633,26 +2633,54 @@ def cover_mode():
         if _cover_failure_confirmed(signal,fatal,signal_since,now,_subiquity_running(),now-last_log_growth):
             _error_screen(stage, friendly); return
         elapsed=int(now-start); idle=int(now-last_log_growth)
-        if idle>=600: stalled=True
+        if idle>=600 and now>=snooze_until: stalled=True
+        # 2026-12-31: a8c60r8m sat at Step 12 for 5-6h. Never again:
+        # final steps idle 45min -> restart into the installed system;
+        # any step idle 90min -> fail screen instead of hanging.
+        step_num=0
+        try: step_num=int(friendly.split(" of 13")[0])
+        except Exception: pass
+        if idle>=2700 and step_num>=12:
+            GUI.set_screen("Restarting your Nook",
+                "Finishing took too long, so we are restarting.")
+            GUI.lines=["Your Nook should start up by itself.",
+                       "Leave the power plugged in."]
+            GUI.buttons=[]; GUI.footer=""; GUI.draw()
+            time.sleep(3)
+            os.system("sync; reboot -f || reboot")
+            time.sleep(3600)
+        if idle>=5400:
+            _error_screen(stage, friendly); return
         dots=(dots+1)%4
         if stalled:
             GUI.set_screen("This is taking too long",
                 "Nothing has moved for 10 minutes. It may be stuck.")
             GUI.lines=[f"Step: {friendly}",f"Time so far: {elapsed//60} minutes",
+                       f"No movement for {idle//60} minutes.",
                        "Tap Show problems and take a photo,",
-                       "or keep waiting - this screen clears if it moves."]
-            GUI.buttons=[("problems","Show problems",_C_TEAL_D)]
+                       "keep waiting, or restart the Nook."]
+            GUI.buttons=[("problems","Show problems",_C_TEAL_D),
+                         ("wait","Keep waiting",_C_TEAL),
+                         ("restart","Restart Nook",_C_RED)]
         else:
             GUI.set_screen("Installing NookOS"+"."*dots,
                 "Keep the power plugged in.")
             GUI.lines=[f"Step: {friendly}",
                        f"Time so far: {elapsed//60}:{elapsed%60:02d}",
+                       f"Last movement: {idle//60} min ago" if idle>=120 else "Working...",
                        "Your Nook will restart by itself when it is done."]
             GUI.buttons=[("problems","Show problems",_C_TEAL_D)]
         GUI.footer=""; GUI.draw()
         ev=GUI.wait_event(timeout=1)
-        if (ev[0]=="tap" and GUI.hit_id(ev[1],ev[2])=="problems") or (ev[0]=="key" and ev[1] in ("p","P")):
+        hid=GUI.hit_id(ev[1],ev[2]) if ev[0]=="tap" else None
+        if hid=="problems" or (ev[0]=="key" and ev[1] in ("p","P")):
             _show_problems(stage, friendly)
+        elif hid=="wait":
+            snooze_until=time.time()+1800; stalled=False
+        elif hid=="restart":
+            GUI.set_screen("Restarting your Nook","Leave the power plugged in.")
+            GUI.lines=[]; GUI.buttons=[]; GUI.footer=""; GUI.draw()
+            time.sleep(2); os.system("sync; reboot -f || reboot"); time.sleep(3600)
 
 if __name__ == "__main__":
     if "--cover" in sys.argv:

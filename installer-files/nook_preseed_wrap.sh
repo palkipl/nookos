@@ -82,6 +82,61 @@ fix_updates() {
 }
 fix_updates /ai/jetsoniso_orin-ai.yaml /ai/jetsoniso_thor-ai.yaml \
             /ai/other-ai.yaml /ai/kvm-ai.yaml /autoinstall.yaml
+
+# 2026-12-31 real Jetson a8c60r8m: reached Step 12/13, errors,
+# stuck 5-6h. Audit: NO late-command in the NVIDIA template has a
+# timeout. Step 12 is efibootmgr (UEFI variables -- can hang forever
+# on Jetson) + curtin rm; earlier apt/nv-update-initrd/depmod/
+# bootloader steps are the same shape. Wrap every risky command in
+# a hard timeout and make it fail-soft (|| true) so one hung tool
+# can never freeze the install for hours again; the error stays in
+# the log for Show problems. Text transform on the generated yaml
+# only; advisory, never fail preparation over it.
+fix_late_timeouts() {
+    python3 - "$LOG" <<'PYEOF' >>"$LOG" 2>&1 || true
+import re, sys
+log = sys.argv[1]
+try:
+    lines = open("/autoinstall.yaml").read().splitlines(True)
+except OSError as e:
+    print(f"late-timeout patch skipped: {e}"); raise SystemExit
+# token wraps (work inside $() and multi-line bash -c too)
+TOKENS = [(r"\befibootmgr\b", "timeout 30 efibootmgr"),
+          (r"\bnv-update-initrd\b", "timeout 600 nv-update-initrd"),
+          (r"\bdepmod\b", "timeout 300 depmod")]
+# single-line list items: prefix timeout, append fail-soft
+ITEMS = [(r"curtin in-target -- apt update", 300),
+         (r"curtin in-target -- apt purge", 900),
+         (r"curtin in-target -- apt clean", 300),
+         (r"curtin in-target -- /bin/bash -c \"DEBIAN_FRONTEND.*apt-get install", 1800),
+         (r"curtin in-target -- /bin/bash -c \"unset SNAP.*apt-get install", 900),
+         (r"curtin in-target -- (groupadd|systemctl|rm )", 120),
+         (r"mount --bind", 60),
+         (r"curtin in-target -- /bin/bash -c 'REQUESTED=", 900),
+         (r"curtin in-target -- bash -c 'command -v nvidia-ctk", 180),
+         (r"bash /cdrom/nookos/nookos-jetson-install\.sh", 900)]
+out, changed = [], 0
+for ln in lines:
+    orig = ln
+    if "timeout " not in ln:
+        for pat, rep in TOKENS:
+            ln = re.sub(pat, rep, ln)
+    m = re.match(r"^(\s*-\s+)(\S.*?)\s*$", ln.rstrip("\n"))
+    if m and "timeout " not in m.group(2) and not m.group(2).startswith(("logger", "|")):
+        for pat, secs in ITEMS:
+            if re.match(pat, m.group(2)):
+                ln = f"{m.group(1)}timeout {secs} {m.group(2)} || true\n"
+                break
+    elif m and "efibootmgr" in m.group(2) and "|| true" not in m.group(2) \
+            and m.group(2).count("'") % 2 == 0 and not m.group(2).rstrip().endswith("do"):
+        ln = ln.rstrip("\n") + " || true\n"
+    if ln != orig: changed += 1
+    out.append(ln)
+open("/autoinstall.yaml", "w").writelines(out)
+print(f"late-timeout patch: {changed} lines wrapped")
+PYEOF
+}
+
 verify() {
     [ -s /autoinstall.yaml ] || return 1
     python3 -c 'import yaml,sys; yaml.safe_load(open("/autoinstall.yaml"))' >>"$LOG" 2>&1 || return 1
@@ -95,6 +150,7 @@ for attempt in 1 2 3; do
     rc=$?
     echo "preseed rc=$rc" >>"$LOG"
     fix_updates /autoinstall.yaml
+    fix_late_timeouts
     if verify; then
         echo "preseed verified on attempt $attempt (rc=$rc)" >>"$LOG"
         # Preparation succeeded: clear any crash reports it left

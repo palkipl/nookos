@@ -1,24 +1,24 @@
 {
   "channel": "stub",
-  "version": "12.1.0-stub3",
+  "version": "12.1.0-stub4",
   "notes": "Flash-once stub: newest installer code, fetched over cable/Ethernet only. Update files + sha256 here to ship a fix without reflashing.",
   "files": [
     {
       "file": "nook_net_install.py",
-      "size": 110170,
-      "sha256": "0f27cc2aed298bd700f40865d81c9cb8f974a873bc7fdfa41a6edad2bcbba57e",
+      "size": 111673,
+      "sha256": "6da8e3a5361181de7ea08e953897db321123790608850a44e451ba2d25576778",
       "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nook_net_install.py"
     },
     {
       "file": "nook_preseed_wrap.sh",
-      "size": 5527,
-      "sha256": "ff5325d9e4dd116d836a090330a9cb734c51f069eab5b798759f4e0ff3c6b9bb",
+      "size": 8143,
+      "sha256": "82b525c7c4cd438f4d0909195241cdfc6191054f5c7cb242e0c4f203404477fc",
       "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nook_preseed_wrap.sh"
     },
     {
       "file": "nookos-jetson-install.sh",
-      "size": 4334,
-      "sha256": "bee9e7281a2af6a6f04ceaade04fe6d34785fa194adee8957d86bfb487b5402a",
+      "size": 4480,
+      "sha256": "3fb1bce6a3dfa374421a81c5806db286ad538c275fbe477f5e0bd38f9496ec06",
       "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nookos-jetson-install.sh"
     }
   ]

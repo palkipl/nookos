@@ -9,7 +9,7 @@
 set -u
 T=/target
 P=/cdrom/nookos
-log(){ echo "[nookos-install] $*"; }
+log(){ echo "[nookos-install] $*"; echo "$(date +%H:%M:%S) $*" >> /run/nook-hook.log 2>/dev/null || true; }
 [ -d "$T/etc" ] || { log "no /target, skipping"; exit 0; }
 [ -d "$P/opt/nookos" ] || { log "no payload at $P, skipping"; exit 0; }
 
@@ -17,7 +17,7 @@ log "copying NookOS payload"
 mkdir -p "$T/opt" "$T/srv/nook-site" "$T/var/lib/ollama/models" \
          "$T/opt/nookos/data/apps" "$T/opt/nookos/data/files" \
          "$T/opt/nookos/data/photos" "$T/opt/nookos/minecraft"
-cp -a "$P/opt/nookos" "$T/opt/"
+timeout 600 cp -a "$P/opt/nookos" "$T/opt/" || log "payload copy timed out/failed"
 cp -a "$P/etc/systemd/system/." "$T/etc/systemd/system/" 2>/dev/null || true
 mkdir -p "$T/etc/NetworkManager/dispatcher.d" "$T/usr/share/plymouth/themes"
 cp -a "$P/etc/NetworkManager/dispatcher.d/." "$T/etc/NetworkManager/dispatcher.d/" 2>/dev/null || true
@@ -35,8 +35,8 @@ timeout 180 chroot "$T" /bin/bash -c '
   echo "nook:nookos" | chpasswd
   passwd -l root >/dev/null 2>&1 || true
 ' || true
-chown -R 1000:1000 "$T/opt/nookos" "$T/srv/nook-site" 2>/dev/null || true
-chown -R 990:990 "$T/var/lib/ollama" 2>/dev/null || true
+timeout 300 chown -R 1000:1000 "$T/opt/nookos" "$T/srv/nook-site" 2>/dev/null || true
+timeout 120 chown -R 990:990 "$T/var/lib/ollama" 2>/dev/null || true
 
 log "hostname + quiet boot"
 echo nook > "$T/etc/hostname"
