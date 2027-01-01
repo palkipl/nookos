@@ -322,6 +322,34 @@ SHIMEOF
     cp -f /usr/sbin/netplan /usr/local/sbin/netplan 2>/dev/null || true
     chmod 755 /usr/local/bin/netplan /usr/local/sbin/netplan 2>/dev/null || true
     echo "netplan shim installed (generate/apply exit 0, no D-Bus)" >>"$LOG"
+    # stub11 (log 5EUD6P, 2027-01-01): install reached DONE,
+    # then subiquity Shutdown/copy_logs_to_target ran
+    # `systemd-run --wait ...` which fails in this live env
+    # (no working systemd/D-Bus, same root as netplan), state
+    # flipped DONE->ERROR and it never rebooted. Shim
+    # systemd-run: strip its options, exec the command directly.
+    for d in /usr/local/bin /usr/local/sbin; do
+        mkdir -p "$d" 2>/dev/null || true
+        cat > "$d/systemd-run" <<'SRUNEOF'
+#!/bin/sh
+# NOOK-SYSTEMD-RUN-SHIM: no working systemd/D-Bus in live env;
+# run the command directly instead of failing (log 5EUD6P).
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --wait|--same-dir|--collect|--quiet|-q|--no-block|--user|--system|--scope) shift ;;
+        --property|--setenv|--unit|--description|--working-directory|--uid|--gid|--slice|--machine) shift 2 ;;
+        --property=*|--setenv=*|--unit=*|--description=*|--working-directory=*|--uid=*|--gid=*|--slice=*|--machine=*|--on-*=*) shift ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+[ $# -gt 0 ] || exit 0
+exec "$@"
+SRUNEOF
+        chmod 755 "$d/systemd-run" 2>/dev/null || true
+    done
+    echo "systemd-run shim installed (exec directly, no D-Bus)" >>"$LOG"
     rm -f /run/systemd/network/99-nook.network 2>/dev/null || true
     # Pre-write the exact config subiquity will apply; move any
     # conflicting live netplan files aside first.

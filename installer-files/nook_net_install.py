@@ -2462,13 +2462,17 @@ def _subiquity_running():
     return False
 
 def _cover_failure_confirmed(signal, fatal, first_seen, now,
-                             subiquity_running, log_idle, work_active=False):
+                             subiquity_running, log_idle, work_active=False, done=False):
     """Never false-alarm over a running install (02kg4lni preparing,
     f2ehrier installing): a crash file alone is NOT a failure while
     subiquity is still running — non-fatal controllers (timezone)
     leave crash reports and the install carries on behind the cover.
     Confirm only when subiquity is gone, or an explicit fatal log
     line has been seen AND the logs have stopped growing."""
+    if done:
+        # 5EUD6P: state DONE reached, then copy_logs systemd-run
+        # failure flipped to ERROR. Install completed; never fail.
+        return False
     if work_active:
         # AGFK4G (2027-01-01): apt/dpkg actively configuring at
         # send time, no fatal marker -- never show fail screen
@@ -2797,6 +2801,7 @@ def cover_mode():
         try: log_offsets[lp]=os.path.getsize(lp)
         except OSError: log_offsets[lp]=0
     signal_since=None; fatal=False; last_progress=time.time(); snooze_until=0
+    done_since=None
     friendly="Getting the installer ready"; stalled=False
     while True:
         stage="installing"
@@ -2811,7 +2816,9 @@ def cover_mode():
                     if size<log_offsets[lp]: log_offsets[lp]=0
                     f.seek(log_offsets[lp]); fresh=f.read()
                 log_offsets[lp]=size
-                if any(m in fresh for m in _FATAL_MARKERS): fatal=True
+                if '"state": "DONE"' in fresh and done_since is None:
+                    done_since=time.time(); last_progress=time.time()
+                if done_since is None and any(m in fresh for m in _FATAL_MARKERS): fatal=True
                 new_friendly=_friendly_stage(fresh,friendly)
                 # Progress = curtin/preseed/hook growth, a Step
                 # line, or the friendly stage actually advancing.
@@ -2829,8 +2836,19 @@ def cover_mode():
             # apt/dpkg running = Step 5 at least (AGFK4G lag)
             friendly=_friendly_stage("apt-get install dpkg",friendly)
         signal_since=now if (signal or fatal) and signal_since is None else (signal_since if (signal or fatal) else None)
-        if _cover_failure_confirmed(signal,fatal,signal_since,now,_subiquity_running(),now-last_progress,work_active):
+        if _cover_failure_confirmed(signal,fatal,signal_since,now,_subiquity_running(),now-last_progress,work_active,done_since is not None):
             _error_screen(stage, friendly); return
+        if done_since is not None and now-done_since>=60:
+            # Install DONE but subiquity did not reboot (5EUD6P
+            # copy_logs failure). Restart into installed system.
+            GUI.set_screen("Done! Restarting your Nook",
+                "NookOS is installed.")
+            GUI.lines=["Your Nook should start up by itself.",
+                       "Leave the power plugged in."]
+            GUI.buttons=[]; GUI.footer=""; GUI.draw()
+            time.sleep(3)
+            os.system("sync; reboot -f || reboot")
+            time.sleep(3600)
         elapsed=int(now-start); idle=int(now-last_progress)
         if idle>=600 and now>=snooze_until: stalled=True
         # 2026-12-31: a8c60r8m sat at Step 12 for 5-6h. Never again:
