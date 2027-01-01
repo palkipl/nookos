@@ -2581,14 +2581,34 @@ def _friendly_stage(fresh, cur):
         n=int(steps[-1])
         return f"{n} of 13: {_STEP_NAMES.get(n,'Installing')}"
     low=fresh.lower()
+    # Last keyword in log order wins (2027-01-01: tuple order let
+    # an early 'partition' mention stick as "Preparing the SSD"
+    # for 20 min while the install was actually dead on network).
+    best_pos=-1
     for k,v in (("installing many packages","Installing the system packages"),
       ("extracting","Copying NookOS onto the SSD"),("curtin extract","Copying NookOS onto the SSD"),
       ("partition","Preparing the SSD"),("mkfs","Preparing the SSD"),
       ("apt-get","Installing the system packages"),("dpkg","Installing the system packages"),
       ("bootloader","Setting up startup"),("grub","Setting up startup"),
       ("late-command","Finishing touches")):
-        if k in low: cur=v
+        pos=low.rfind(k)
+        if pos>best_pos: best_pos,cur=pos,v
     return cur
+
+# Log lines that mean the install itself died, even though
+# subiquity keeps running/logging afterwards (2027-01-01: netplan
+# apply exit 1 -> state ERROR, then 20+ min of network debug spam
+# behind a "Working..." cover). "An error occurred" alone missed it.
+_FATAL_MARKERS=("An error occurred","AutoinstallValidationError",
+  '"state": "ERROR"',"'state': 'ERROR'",
+  "['netplan', 'apply']","netplan apply\" returned")
+def _is_progress_log(path):
+    # Stall/idle must track install progress, not any log growth:
+    # subiquity server/client debug logs grow forever on network
+    # addr_change/udev spam while nothing installs. Curtin,
+    # preseed and hook logs only grow when work happens; Step
+    # lines in the server log are handled separately in cover_mode.
+    return any(k in path for k in ("curtin","nook-preseed","nook-hook"))
 
 def cover_mode():
     """Friendly cover with real progress: friendly stage parsed from
@@ -2610,7 +2630,7 @@ def cover_mode():
     for lp in log_paths:
         try: log_offsets[lp]=os.path.getsize(lp)
         except OSError: log_offsets[lp]=0
-    signal_since=None; fatal=False; last_log_growth=time.time(); snooze_until=0
+    signal_since=None; fatal=False; last_progress=time.time(); snooze_until=0
     friendly="Getting the installer ready"; stalled=False
     while True:
         stage="installing"
@@ -2620,19 +2640,27 @@ def cover_mode():
         for lp in log_paths:
             try:
                 size=os.path.getsize(lp)
-                if size!=log_offsets[lp]: last_log_growth=time.time(); stalled=False
+                grew=size!=log_offsets[lp]
                 with open(lp,errors="replace") as f:
                     if size<log_offsets[lp]: log_offsets[lp]=0
                     f.seek(log_offsets[lp]); fresh=f.read()[-65536:]
                 log_offsets[lp]=size
-                if "An error occurred" in fresh: fatal=True
-                friendly=_friendly_stage(fresh,friendly)
+                if any(m in fresh for m in _FATAL_MARKERS): fatal=True
+                new_friendly=_friendly_stage(fresh,friendly)
+                # Progress = curtin/preseed/hook growth, a Step
+                # line, or the friendly stage actually advancing.
+                # Server/client debug spam alone is NOT progress.
+                if grew and (_is_progress_log(lp)
+                             or "Step " in fresh and "/13" in fresh
+                             or new_friendly!=friendly):
+                    last_progress=time.time(); stalled=False
+                friendly=new_friendly
             except OSError: pass
         now=time.time()
         signal_since=now if (signal or fatal) and signal_since is None else (signal_since if (signal or fatal) else None)
-        if _cover_failure_confirmed(signal,fatal,signal_since,now,_subiquity_running(),now-last_log_growth):
+        if _cover_failure_confirmed(signal,fatal,signal_since,now,_subiquity_running(),now-last_progress):
             _error_screen(stage, friendly); return
-        elapsed=int(now-start); idle=int(now-last_log_growth)
+        elapsed=int(now-start); idle=int(now-last_progress)
         if idle>=600 and now>=snooze_until: stalled=True
         # 2026-12-31: a8c60r8m sat at Step 12 for 5-6h. Never again:
         # final steps idle 45min -> restart into the installed system;
@@ -2649,7 +2677,11 @@ def cover_mode():
             time.sleep(3)
             os.system("sync; reboot -f || reboot")
             time.sleep(3600)
-        if idle>=5400:
+        # Bounded even before late-commands (2027-01-01 network
+        # ERROR sat 20+ min with no stall/fail screen): 45 min
+        # with zero install progress -> fail screen, any step.
+        # Keep-waiting snooze defers this too.
+        if idle>=2700 and now>=snooze_until:
             _error_screen(stage, friendly); return
         dots=(dots+1)%4
         if stalled:
@@ -2667,7 +2699,7 @@ def cover_mode():
                 "Keep the power plugged in.")
             GUI.lines=[f"Step: {friendly}",
                        f"Time so far: {elapsed//60}:{elapsed%60:02d}",
-                       f"Last movement: {idle//60} min ago" if idle>=120 else "Working...",
+                       f"Last movement: {idle//60} min ago",
                        "Your Nook will restart by itself when it is done."]
             GUI.buttons=[("problems","Show problems",_C_TEAL_D)]
         GUI.footer=""; GUI.draw()

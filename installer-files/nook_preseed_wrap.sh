@@ -193,6 +193,110 @@ except Exception as e:
 PYEOF
 }
 
+# 2027-01-01 stub5 run, all 12 Show-problems pages: install never
+# reached curtin. Subiquity network controller died on
+# `netplan apply` exit 1, state ERROR, then sat behind the cover
+# screen looping IPv6 addr_change + udevadm settle for 20+ min.
+# Why: our downloader brings the cable up with dhcpcd and STOPs
+# systemd-networkd (dhcp_round), and leaves it stopped with dhcpcd
+# holding the lease. Subiquity then writes its netplan config and
+# runs netplan apply against a stopped networkd / foreign DHCP
+# client; netplan's busctl restart call also has a short default
+# timeout (NVIDIA patches it to 120s, but only for kvm/l4t
+# platform types -- ours is jetsoniso, so unpatched).
+# Fix: hand the cable back to netplan/networkd in a known-good
+# state BEFORE subiquity loads the generated config (this wrap is
+# an early-command; the full autoinstall.yaml is only loaded
+# after early-commands): explicit renderer networkd + dhcp6 off
+# in the autoinstall network section, same config pre-written to
+# /etc/netplan (0600, conflicting live configs moved aside),
+# dhcpcd released on ethernet only (Wi-Fi lease untouched, Wi-Fi
+# password never saved), networkd unmasked/started, netplan
+# busctl timeout patched, and netplan generate+apply run here
+# with a timeout so subiquity's apply is an idempotent no-op.
+# Advisory throughout: never fail preparation over network.
+fix_network() {
+    python3 - >>"$LOG" 2>&1 <<'PYEOF' || true
+import yaml
+doc = yaml.safe_load(open("/autoinstall.yaml"))
+net = doc.get("network") if isinstance(doc, dict) else None
+if not isinstance(net, dict):
+    net = {"version": 2, "ethernets": {"nook-eth": {
+        "match": {"name": "en*"}, "dhcp4": True, "optional": True}}}
+    doc["network"] = net
+    print("network section was missing; added cable DHCP default")
+net["version"] = 2
+net["renderer"] = "networkd"
+eth = net.get("ethernets")
+if not isinstance(eth, dict) or not eth:
+    eth = {"nook-eth": {"match": {"name": "en*"}}}
+    net["ethernets"] = eth
+for name, cfg in eth.items():
+    if not isinstance(cfg, dict):
+        cfg = {}; eth[name] = cfg
+    cfg.setdefault("match", {"name": "en*"})
+    cfg["dhcp4"] = True
+    cfg["dhcp6"] = False
+    cfg["optional"] = True
+# Wi-Fi is joined live by the downloader only; never persist it
+# (or its password) into the autoinstall/target netplan.
+net.pop("wifis", None)
+with open("/autoinstall.yaml", "w") as f:
+    yaml.safe_dump(doc, f, default_flow_style=False,
+                   allow_unicode=True, width=10**9, sort_keys=False)
+print("network section normalized: renderer networkd, cable dhcp4, dhcp6 off")
+PYEOF
+    # netplan busctl timeout (NVIDIA increase_netplan_timeout,
+    # applied for every platform, not just kvm/l4t)
+    for apply_py in /usr/share/netplan/netplan_cli/cli/commands/apply.py; do
+        if [ -e "$apply_py" ] && ! grep -q -- '--timeout=120' "$apply_py"; then
+            sed -i '/busctl, "call"/ s/"call"/"call", "--timeout=120"/' "$apply_py" \
+                && echo "patched netplan apply busctl timeout=120" >>"$LOG" \
+                || echo "WARNING netplan timeout patch failed" >>"$LOG"
+        fi
+    done
+    # Release dhcpcd on ethernet only; leave any Wi-Fi lease alone.
+    for iface_path in /sys/class/net/en*; do
+        [ -e "$iface_path" ] || continue
+        iface=$(basename "$iface_path")
+        dhcpcd -x "$iface" >>"$LOG" 2>&1 || true
+        echo "released dhcpcd on $iface" >>"$LOG"
+    done
+    rm -f /run/systemd/network/99-nook.network 2>/dev/null || true
+    # Pre-write the exact config subiquity will apply; move any
+    # conflicting live netplan files aside first.
+    mkdir -p /etc/netplan /run/nook-netplan-backup 2>/dev/null || true
+    for f in /etc/netplan/*.yaml /etc/netplan/*.yml; do
+        [ -e "$f" ] || continue
+        [ "$f" = "/etc/netplan/00-installer-config.yaml" ] && continue
+        mv -f "$f" /run/nook-netplan-backup/ 2>/dev/null \
+            && echo "moved aside live netplan $f" >>"$LOG" || true
+    done
+    cat > /etc/netplan/00-installer-config.yaml <<'EOF'
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    nook-eth:
+      match:
+        name: "en*"
+      dhcp4: true
+      dhcp6: false
+      optional: true
+EOF
+    chmod 600 /etc/netplan/00-installer-config.yaml 2>/dev/null || true
+    systemctl unmask systemd-networkd systemd-resolved >>"$LOG" 2>&1 || true
+    systemctl start systemd-networkd >>"$LOG" 2>&1 || true
+    systemctl start systemd-resolved >>"$LOG" 2>&1 || true
+    timeout 30 netplan generate >>"$LOG" 2>&1 \
+        && echo "netplan generate ok" >>"$LOG" \
+        || echo "WARNING netplan generate failed (see above)" >>"$LOG"
+    timeout 90 netplan apply >>"$LOG" 2>&1 \
+        && echo "netplan apply ok (pre-applied for subiquity)" >>"$LOG" \
+        || echo "WARNING netplan apply failed here; subiquity will retry" >>"$LOG"
+    ip -4 -br addr >>"$LOG" 2>&1 || true
+}
+
 verify() {
     [ -s /autoinstall.yaml ] || return 1
     # Parse AND schema-check the sections subiquity validates, so a
@@ -228,6 +332,23 @@ net = doc.get("network") or {}
 if net:
     inner = net.get("network", net)
     assert inner.get("version") == 2, f"network version {inner.get('version')!r}"
+    # 2027-01-01: netplan apply exit 1 killed the network
+    # controller before storage/install. Validate the shape
+    # netplan will consume, not just the version number.
+    assert inner.get("renderer", "networkd") in ("networkd", "NetworkManager"), \
+        f"network renderer {inner.get('renderer')!r}"
+    assert "wifis" not in inner, "wifis must not persist (password safety)"
+    eth = inner.get("ethernets") or {}
+    assert isinstance(eth, dict) and eth, "network.ethernets missing/empty"
+    for name, cfg in eth.items():
+        assert isinstance(cfg, dict), f"ethernets.{name} is not a mapping"
+        assert isinstance(cfg.get("dhcp4", True), bool), f"ethernets.{name}.dhcp4"
+        assert isinstance(cfg.get("dhcp6", False), bool), f"ethernets.{name}.dhcp6"
+        assert isinstance(cfg.get("optional", True), bool), f"ethernets.{name}.optional"
+        match = cfg.get("match") or {}
+        assert isinstance(match, dict), f"ethernets.{name}.match is not a mapping"
+        if "name" in match:
+            assert isinstance(match["name"], str), f"ethernets.{name}.match.name"
 for sect in ("storage", "reporting", "user-data"):
     if sect in doc:
         assert isinstance(doc[sect], dict), f"{sect} is not a mapping"
@@ -246,6 +367,7 @@ for attempt in 1 2 3; do
     echo "preseed rc=$rc" >>"$LOG"
     fix_updates /autoinstall.yaml
     fix_late_timeouts
+    fix_network
     if verify; then
         echo "preseed verified on attempt $attempt (rc=$rc)" >>"$LOG"
         # Preparation succeeded: clear any crash reports it left
