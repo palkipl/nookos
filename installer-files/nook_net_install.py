@@ -7,19 +7,21 @@ Flow (plain words on screen, no code/terminal text for the user):
   2. Internet: cable if one is plugged in, otherwise Wi-Fi — scan,
      pick your network from a list, type its password on the Jetson.
      Get an address (DHCP) either way.
-  3. Download the NookOS system payload in parts, big percentage bar.
-  4. Verify every part (sha256), retry/resume on failure.
-  5. Unpack and bind-mount pool/ + dists/ over /cdrom so the normal
-     installer that follows sees a complete disc.
+  3. Download the prebuilt NookOS system (whole-os.json parts),
+     big percentage bar, verify every part (sha256).
+  4. Copy it onto the SSD's existing APP + EFI partitions only
+     (whole-OS copy mode, stub13; no subiquity autoinstall),
+     fix startup IDs, restart into NookOS.
 Never targets the USB stick: install target is the NVMe only, and we
 refuse to continue if no NVMe is found.
 """
 import email.utils, hashlib, json, os, re, socket, ssl, struct, subprocess, sys, time, urllib.request
 
 MANIFEST_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/installer.json"
+WHOLE_OS_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/whole-os.json"
 STUB_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/stub.json"
 LOG_SEND_URL = "https://nook.luminoai.pro/api/installer-logs"
-INSTALLER_VERSION = "12.1.0-stub10"
+INSTALLER_VERSION = "stub13"
 TTY = "/dev/tty1"
 WORK = "/run/nook-payload"
 
@@ -95,6 +97,7 @@ def wait_enter(msg):
         pass
 
 LOG = "/run/nook-net.log"
+_FAIL_STAGE = "preparing"
 def log(msg):
     try:
         with open(LOG, "a") as f:
@@ -116,7 +119,7 @@ def fail(msg, detail=""):
             while True:
                 ev = GUI.wait_event(timeout=3600)
                 if ev[0] == "tap" and GUI.hit_id(ev[1], ev[2]) == "sendlogs":
-                    _send_logs_screen("preparing")
+                    _send_logs_screen(_FAIL_STAGE)
                     GUI.set_screen("Something went wrong", msg)
                     GUI.lines = ["Turn the Jetson off and on to try again."]
                     GUI.buttons = [("sendlogs", "Send logs to Rainier", _C_TEAL), ("problems", "Show problems", _C_TEAL_D)]
@@ -124,7 +127,7 @@ def fail(msg, detail=""):
                     GUI.draw()
                 elif ev[0] == "tap" and GUI.hit_id(ev[1], ev[2]) == "problems":
                     if detail: log("detail: "+detail)
-                    _show_problems("preparing")
+                    _show_problems(_FAIL_STAGE)
                     GUI.set_screen("Something went wrong", msg)
                     GUI.lines = ["Turn the Jetson off and on to try again."]
                     GUI.buttons = [("sendlogs", "Send logs to Rainier", _C_TEAL), ("problems", "Show problems", _C_TEAL_D)]
@@ -1517,7 +1520,7 @@ def sync_time():
     log(f"clock sync failed; local_date={time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())}Z")
     return False
 
-def fetch_manifest():
+def fetch_manifest(url=MANIFEST_URL):
     ensure_dns()
     sync_time()
     confirm_time()
@@ -1525,7 +1528,7 @@ def fetch_manifest():
     last = ""
     for attempt in range(10):
         try:
-            with urllib.request.urlopen(MANIFEST_URL, timeout=20, context=ctx) as r:
+            with urllib.request.urlopen(url, timeout=20, context=ctx) as r:
                 return json.load(r)
         except Exception as e:
             last = str(e)
@@ -1716,6 +1719,552 @@ def memory_headroom():
     sh("sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; true")
     r = sh("free -m 2>/dev/null | head -3")
     log("memory: " + " | ".join(r.stdout.splitlines()))
+
+
+# ---------- whole-OS copy install (stub13) ----------
+# Instead of subiquity autoinstall: download a prebuilt NookOS
+# rootfs (tar.zst, split into parts) + ESP tar from a GitHub
+# release, format ONLY p1 (APP, ext4) and p10 (EFI, fat32) of the
+# existing L4T partition layout, stream-extract onto them, point
+# extlinux/fstab at the real UUIDs, reset machine-id, reboot.
+# L4T partitions p2-p9 and p11-p15 are never touched; if the
+# layout is missing/wrong we fail plainly and create nothing.
+# Manifest: whole-os.json in the repo root:
+#   {"channel": "whole-os", "version": "13.0.0",
+#    "rootfs_tar_zstd": {"uncompressed_size": N, "parts": [
+#        {"file": "...part-00", "size": N, "sha256": "...",
+#         "url": "https://github.com/.../releases/download/..."}]},
+#    "esp_tar": {"format": "tar.zst", "uncompressed_size": N,
+#                "parts": [ ... same part shape ... ]}}
+# Parts concatenate in order into ONE tar stream each. esp_tar may
+# also be a single part object ({"file":...,"format":"tar"}).
+
+class CopyFail(Exception):
+    """Plain-words failure + technical detail for the log only."""
+    def __init__(self, plain, detail=""):
+        super().__init__(plain)
+        self.plain = plain
+        self.detail = detail
+
+TARGET_MNT = "/run/nook-target"
+ESP_MNT = "/run/nook-esp"
+_L4T_PARTS = list(range(1, 16))  # p1 APP ... p10 esp ... p15
+
+def _parse_parts(raw, what):
+    if isinstance(raw, dict) and "file" in raw:
+        raw = [raw]
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f"{what}: no parts")
+    parts = []
+    for p in raw:
+        if not isinstance(p, dict):
+            raise ValueError(f"{what}: part is not an object")
+        name = str(p.get("file", ""))
+        size = p.get("size")
+        sha = str(p.get("sha256", "")).lower()
+        url = str(p.get("url", ""))
+        if not name or "/" in name or name in (".", ".."):
+            raise ValueError(f"{what}: bad part file name {name!r}")
+        if not isinstance(size, int) or size <= 0:
+            raise ValueError(f"{what}: bad size for {name}")
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise ValueError(f"{what}: bad sha256 for {name}")
+        if not url.startswith("https://"):
+            raise ValueError(f"{what}: url for {name} is not https")
+        parts.append({"file": name, "size": size, "sha256": sha,
+                      "url": url})
+    return parts
+
+def parse_whole_os_manifest(m):
+    """Validate whole-os.json -> normalized dict. Raises ValueError
+    with a technical message (log only, never shown as-is)."""
+    if not isinstance(m, dict):
+        raise ValueError("manifest is not an object")
+    if m.get("channel") not in (None, "whole-os"):
+        raise ValueError(f"wrong channel {m.get('channel')!r}")
+    version = str(m.get("version", "")).strip()
+    if not version:
+        raise ValueError("manifest has no version")
+    root = m.get("rootfs_tar_zstd")
+    if not isinstance(root, dict):
+        raise ValueError("manifest has no rootfs_tar_zstd")
+    rparts = _parse_parts(root.get("parts"), "rootfs")
+    runcomp = root.get("uncompressed_size")
+    if not isinstance(runcomp, int) or runcomp <= 0:
+        raise ValueError("rootfs uncompressed_size missing/invalid")
+    esp = m.get("esp_tar")
+    if not isinstance(esp, dict):
+        raise ValueError("manifest has no esp_tar")
+    fmt = str(esp.get("format", "tar.zst")).lower()
+    if fmt not in ("tar.zst", "tar"):
+        raise ValueError(f"esp format {fmt!r} not supported")
+    eparts = _parse_parts(esp.get("parts", esp), "esp")
+    euncomp = esp.get("uncompressed_size") or 0
+    if not isinstance(euncomp, int) or euncomp < 0:
+        raise ValueError("esp uncompressed_size invalid")
+    return {"version": version,
+            "rootfs": {"parts": rparts,
+                       "total": sum(p["size"] for p in rparts),
+                       "uncompressed_size": runcomp},
+            "esp": {"parts": eparts, "format": fmt,
+                    "total": sum(p["size"] for p in eparts),
+                    "uncompressed_size": euncomp}}
+
+def parse_lsblk_layout(text):
+    """lsblk -J output -> {partnum: {name,partlabel,partuuid,size}}"""
+    data = json.loads(text)
+    layout = {}
+    def walk(nodes):
+        for n in nodes or []:
+            partn = n.get("partn")
+            if partn is not None:
+                try:
+                    num = int(partn)
+                except (TypeError, ValueError):
+                    num = None
+                if num:
+                    layout[num] = {
+                        "name": n.get("name", ""),
+                        "partlabel": (n.get("partlabel") or "").strip(),
+                        "partuuid": (n.get("partuuid") or "").strip(),
+                        "size": int(n.get("size") or 0)}
+            walk(n.get("children"))
+    walk(data.get("blockdevices"))
+    return layout
+
+def validate_partition_layout(layout):
+    """-> list of technical problems ([] = safe to copy onto).
+    Requires the full existing L4T layout; we create nothing."""
+    problems = []
+    for num in _L4T_PARTS:
+        if num not in layout:
+            problems.append(f"partition p{num} missing")
+    if problems:
+        return problems
+    p1, p10 = layout[1], layout[10]
+    if p1["partlabel"].upper() != "APP":
+        problems.append(f"p1 label is {p1['partlabel']!r}, want APP")
+    if p10["partlabel"].upper() not in ("ESP", "EFI"):
+        problems.append(f"p10 label is {p10['partlabel']!r}, want esp/EFI")
+    for num in (1, 10):
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}",
+                            layout[num]["partuuid"] or ""):
+            problems.append(f"p{num} has no PARTUUID")
+        if layout[num]["size"] <= 0:
+            problems.append(f"p{num} size unknown")
+    if 0 < p10["size"] < 64 * 1024 * 1024:
+        problems.append(f"p10 too small for fat32 ESP: {p10['size']}")
+    return problems
+
+def rewrite_extlinux(text, partuuid):
+    """Point every root= at the real p1 PARTUUID. Raises ValueError
+    if there is no APPEND line to carry it."""
+    want = "root=PARTUUID=" + partuuid
+    out_lines, saw_append = [], False
+    for line in text.splitlines():
+        if re.match(r"\s*APPEND\b", line, re.I):
+            saw_append = True
+            if re.search(r"\broot=\S+", line):
+                line = re.sub(r"\broot=\S+", want, line)
+            else:
+                line = line.rstrip() + " " + want
+        out_lines.append(line)
+    if not saw_append:
+        raise ValueError("extlinux.conf has no APPEND line")
+    return "\n".join(out_lines) + "\n"
+
+def extlinux_referenced_files(text):
+    """Kernel/initrd paths named by LINUX/KERNEL/INITRD lines."""
+    refs = []
+    for line in text.splitlines():
+        m = re.match(r"\s*(?:LINUX|KERNEL|INITRD)\s+(\S+)", line, re.I)
+        if m:
+            refs.append(m.group(1).lstrip("/"))
+    return refs
+
+def rewrite_fstab(text, root_uuid, esp_uuid):
+    """Set / and /boot/efi to the real filesystem UUIDs, preserving
+    comments and any other lines; append lines that are missing."""
+    out_lines, saw_root, saw_esp = [], False, False
+    for line in text.splitlines():
+        stripped = line.strip()
+        fields = stripped.split()
+        if stripped and not stripped.startswith("#") and len(fields) >= 2:
+            if fields[1] == "/":
+                line = f"UUID={root_uuid} / ext4 defaults,noatime 0 1"
+                saw_root = True
+            elif fields[1] == "/boot/efi":
+                line = f"UUID={esp_uuid} /boot/efi vfat umask=0077 0 1"
+                saw_esp = True
+        out_lines.append(line)
+    if not saw_root:
+        out_lines.append(f"UUID={root_uuid} / ext4 defaults,noatime 0 1")
+    if not saw_esp:
+        out_lines.append(f"UUID={esp_uuid} /boot/efi vfat umask=0077 0 1")
+    return "\n".join(out_lines) + "\n"
+
+def rewrite_grub_cfg(text, root_uuid, partuuid):
+    """Best-effort: if a grub.cfg rode along in the ESP/rootfs,
+    point its root search at the real p1 too."""
+    text = re.sub(r"(--fs-uuid(?:\s+--set=\S+)?\s+)[0-9a-fA-F-]{36}",
+                  r"\g<1>" + root_uuid, text)
+    text = re.sub(r"\broot=(?:UUID|PARTUUID)=\S+",
+                  "root=PARTUUID=" + partuuid, text)
+    return text
+
+def read_partition_layout(disk):
+    r = sh(f"lsblk -J -b -o NAME,PARTN,PARTLABEL,PARTUUID,SIZE,TYPE "
+           f"/dev/{disk} 2>/dev/null")
+    log(f"layout lsblk rc={r.returncode}")
+    if r.returncode == 0 and r.stdout.strip():
+        try:
+            layout = parse_lsblk_layout(r.stdout)
+            if layout:
+                return layout
+        except Exception as e:
+            log(f"layout lsblk parse failed: {e}")
+    # Fallback: ask blkid about each partition directly.
+    layout = {}
+    for num in _L4T_PARTS:
+        dev = f"/dev/{disk}p{num}"
+        if not os.path.exists(dev):
+            continue
+        entry = {"name": f"{disk}p{num}", "partlabel": "",
+                 "partuuid": "", "size": 0}
+        for key, field in (("PARTLABEL", "partlabel"),
+                           ("PARTUUID", "partuuid")):
+            rr = sh(f"blkid -s {key} -o value {dev} 2>/dev/null")
+            entry[field] = rr.stdout.strip()
+        rr = sh(f"blockdev --getsize64 {dev} 2>/dev/null")
+        try:
+            entry["size"] = int(rr.stdout.strip())
+        except ValueError:
+            pass
+        layout[num] = entry
+    return layout
+
+def _run(argv, timeout=600):
+    """Run a command, log it (never shown), return CompletedProcess."""
+    log("run: " + " ".join(argv))
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True,
+                           timeout=timeout)
+    except Exception as e:
+        log(f"run failed to start: {e}")
+        raise CopyFail("Something went wrong while preparing the SSD.",
+                       f"{argv[0]}: {e}")
+    tail = (r.stderr or r.stdout or "").strip()[-300:]
+    log(f"run rc={r.returncode} {tail}")
+    return r
+
+def _blkid_value(dev, key):
+    r = sh(f"blkid -s {key} -o value {dev} 2>/dev/null")
+    return r.stdout.strip()
+
+def _is_mounted(dev):
+    try:
+        with open("/proc/mounts") as f:
+            return any(line.split()[0] == dev for line in f if line.split())
+    except OSError:
+        return False
+
+def stream_parts_to_tar(parts, dest, fmt, pct_from, pct_to, label,
+                        fat=False):
+    """Download parts in order over the cable, sha256 each part as
+    it streams, feed the concatenated tar stream to tar extracting
+    into dest. Plain % bar only; details go to the log."""
+    total = sum(p["size"] for p in parts)
+    tar_cmd = ["tar", "-xf", "-", "-C", dest]
+    if fmt == "tar.zst":
+        tar_cmd.insert(1, "--zstd")
+    if fat:
+        # fat32 has no owners/permissions to restore.
+        tar_cmd += ["--no-same-owner", "--no-same-permissions"]
+    else:
+        tar_cmd += ["--same-owner", "--same-permissions",
+                    "--acls", "--xattrs", "--sparse"]
+    log("extract: " + " ".join(tar_cmd))
+    tar = subprocess.Popen(tar_cmd, stdin=subprocess.PIPE,
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE)
+    done = 0
+    pending = None
+    try:
+        for p in parts:
+            h = hashlib.sha256()
+            got = 0
+            curl_cmd = ["curl", "-fL", "--retry", "5", "--retry-delay",
+                        "3", "--connect-timeout", "20"]
+            cafile = ca_file()
+            if cafile:
+                curl_cmd += ["--cacert", cafile]
+            curl_cmd.append(p["url"])
+            proc = subprocess.Popen(curl_cmd, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE)
+            try:
+                while True:
+                    chunk = proc.stdout.read(1 << 20)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+                    got += len(chunk)
+                    tar.stdin.write(chunk)
+                    pct = pct_from + (pct_to - pct_from) * (done + got) / total
+                    bar(pct, f"{label} {(done + got) / 1e9:.2f} / "
+                             f"{total / 1e9:.2f} GB")
+            except (BrokenPipeError, OSError) as e:
+                proc.kill()
+                raise CopyFail("Copying NookOS onto the SSD stopped. "
+                               "Check the cable and power, then try again.",
+                               f"extract pipe: {e}")
+            err = proc.stderr.read().decode(errors="replace").strip()
+            proc.wait()
+            log(f"part {p['file']} got={got} want={p['size']} "
+                f"curl_rc={proc.returncode} err={err[-200:]}")
+            if proc.returncode != 0 or got != p["size"]:
+                raise CopyFail("The download did not finish. Check the "
+                               "internet cable, then try again.",
+                               f"{p['file']}: got {got} of {p['size']}, "
+                               f"curl rc={proc.returncode} {err[-120:]}")
+            if h.hexdigest() != p["sha256"]:
+                raise CopyFail("The download was damaged on the way. "
+                               "Check the internet cable, then try again.",
+                               f"sha256 mismatch {p['file']}")
+            done += p["size"]
+    except CopyFail as e:
+        pending = e
+    finally:
+        try:
+            tar.stdin.close()
+        except OSError:
+            pass
+    tar_err = tar.stderr.read().decode(errors="replace").strip()
+    tar.wait()
+    log(f"tar rc={tar.returncode} err={tar_err[-300:]}")
+    if pending is not None:
+        raise pending
+    if tar.returncode != 0:
+        raise CopyFail("Copying NookOS onto the SSD stopped. "
+                       "Turn the Nook off and on to try again.",
+                       f"tar rc={tar.returncode} {tar_err[-200:]}")
+
+def _copy_attempt(disk, layout, manifest):
+    """One format+copy pass. Raises CopyFail; caller may retry."""
+    global _FAIL_STAGE
+    p1 = f"/dev/{disk}p1"
+    p10 = f"/dev/{disk}p10"
+    root, esp = manifest["rootfs"], manifest["esp"]
+
+    _FAIL_STAGE = "preparing the SSD"
+    banner("Preparing the SSD", "Getting it ready for NookOS.")
+    bar(1, "Preparing the SSD")
+    for dev in (p1, p10):
+        sh(f"umount {dev} 2>/dev/null; true")
+        if _is_mounted(dev):
+            raise CopyFail("The SSD is busy. Turn the Nook off and "
+                           "on to try again.", f"{dev} still mounted")
+    r = _run(["mkfs.ext4", "-F", "-q", "-L", "APP", "-m", "1", p1])
+    if r.returncode != 0:
+        raise CopyFail("The SSD could not be prepared. Turn the "
+                       "Nook off and on to try again.",
+                       f"mkfs.ext4 rc={r.returncode}")
+    r = _run(["mkfs.vfat", "-F", "32", "-n", "EFI", p10])
+    if r.returncode != 0:
+        raise CopyFail("The SSD could not be prepared. Turn the "
+                       "Nook off and on to try again.",
+                       f"mkfs.vfat rc={r.returncode}")
+    os.makedirs(TARGET_MNT, exist_ok=True)
+    os.makedirs(ESP_MNT, exist_ok=True)
+    r = _run(["mount", "-o", "noatime", p1, TARGET_MNT])
+    if r.returncode != 0:
+        raise CopyFail("The SSD could not be prepared.",
+                       f"mount p1 rc={r.returncode}")
+    try:
+        r = _run(["mount", p10, ESP_MNT])
+        if r.returncode != 0:
+            raise CopyFail("The SSD could not be prepared.",
+                           f"mount p10 rc={r.returncode}")
+        try:
+            _FAIL_STAGE = "downloading NookOS"
+            banner("Copying NookOS onto the SSD",
+                   f"Version {manifest['version']}  •  "
+                   f"{(root['total'] + esp['total']) / 1e9:.1f} GB  •  "
+                   "keep the power and cable plugged in")
+            out("")
+            stream_parts_to_tar(root["parts"], TARGET_MNT, "tar.zst",
+                                2, 90, "Copying NookOS")
+            _FAIL_STAGE = "setting up startup"
+            bar(91, "Setting up startup")
+            stream_parts_to_tar(esp["parts"], ESP_MNT, esp["format"],
+                                91, 95, "Setting up startup", fat=True)
+            _finish_target(disk, layout)
+        finally:
+            sh("sync")
+            _run(["umount", ESP_MNT], timeout=120)
+    finally:
+        sh("sync")
+        _run(["umount", TARGET_MNT], timeout=120)
+
+def _finish_target(disk, layout):
+    """UUID fixups + machine-id reset on the mounted target."""
+    global _FAIL_STAGE
+    _FAIL_STAGE = "finishing touches"
+    bar(96, "Finishing touches")
+    p1, p10 = f"/dev/{disk}p1", f"/dev/{disk}p10"
+    root_uuid = _blkid_value(p1, "UUID")
+    esp_uuid = _blkid_value(p10, "UUID")
+    partuuid = layout[1]["partuuid"]
+    log(f"ids root_uuid={root_uuid} esp_uuid={esp_uuid} "
+        f"partuuid={partuuid} labels="
+        f"{_blkid_value(p1, 'LABEL')}/{_blkid_value(p10, 'LABEL')}")
+    if not root_uuid or not esp_uuid:
+        raise CopyFail("Finishing touches failed. Turn the Nook "
+                       "off and on to try again.",
+                       "missing fs UUID after mkfs")
+
+    extlinux = os.path.join(TARGET_MNT, "boot/extlinux/extlinux.conf")
+    if not os.path.isfile(extlinux):
+        raise CopyFail("The downloaded NookOS is missing its startup "
+                       "file. Send logs to Rainier.",
+                       "no boot/extlinux/extlinux.conf in rootfs")
+    with open(extlinux) as f:
+        text = f.read()
+    try:
+        text = rewrite_extlinux(text, partuuid)
+    except ValueError as e:
+        raise CopyFail("The downloaded NookOS startup file is not "
+                       "right. Send logs to Rainier.", str(e))
+    for ref in extlinux_referenced_files(text):
+        if not os.path.isfile(os.path.join(TARGET_MNT, ref)):
+            raise CopyFail("The downloaded NookOS is missing a "
+                           "startup file. Send logs to Rainier.",
+                           f"extlinux references missing {ref}")
+    with open(extlinux, "w") as f:
+        f.write(text)
+    log("extlinux root=PARTUUID set")
+
+    os.makedirs(os.path.join(TARGET_MNT, "boot/efi"), exist_ok=True)
+    fstab = os.path.join(TARGET_MNT, "etc/fstab")
+    old = ""
+    if os.path.isfile(fstab):
+        with open(fstab) as f:
+            old = f.read()
+    with open(fstab, "w") as f:
+        f.write(rewrite_fstab(old, root_uuid, esp_uuid))
+    log("fstab UUIDs set")
+
+    for base in (ESP_MNT, TARGET_MNT):
+        for rel in ("EFI/BOOT/grub.cfg", "boot/grub/grub.cfg",
+                    "grub/grub.cfg"):
+            path = os.path.join(base, rel)
+            if os.path.isfile(path):
+                with open(path) as f:
+                    cfg = f.read()
+                fixed = rewrite_grub_cfg(cfg, root_uuid, partuuid)
+                if fixed != cfg:
+                    with open(path, "w") as f:
+                        f.write(fixed)
+                    log(f"grub.cfg root fixed: {path}")
+
+    # Fresh identity on first boot (systemd regenerates an empty
+    # machine-id; dbus follows it).
+    mid = os.path.join(TARGET_MNT, "etc/machine-id")
+    with open(mid, "w") as f:
+        f.write("")
+    dbus_mid = os.path.join(TARGET_MNT, "var/lib/dbus/machine-id")
+    try:
+        if os.path.islink(dbus_mid) or os.path.exists(dbus_mid):
+            os.unlink(dbus_mid)
+    except OSError as e:
+        log(f"dbus machine-id reset: {e}")
+    bar(99, "Finishing touches")
+
+def _reboot_now():
+    sh("sync")
+    os.system("sync; reboot -f || reboot")
+    time.sleep(3600)  # never fall through to subiquity
+
+def copy_install(disk, raw_manifest):
+    """Whole-OS copy mode. Never returns: reboots on success,
+    plain fail screen (+ Send logs) on any failure."""
+    global _FAIL_STAGE
+    _FAIL_STAGE = "checking the SSD"
+    try:
+        manifest = parse_whole_os_manifest(raw_manifest)
+    except ValueError as e:
+        log(f"whole-os manifest invalid: {e}")
+        fail("The NookOS download list is not right. "
+             "Send logs to Rainier, then try again later.", str(e))
+    log(f"whole-os version={manifest['version']} "
+        f"rootfs_parts={len(manifest['rootfs']['parts'])} "
+        f"rootfs_total={manifest['rootfs']['total']} "
+        f"esp_parts={len(manifest['esp']['parts'])}")
+    for tool in ("curl", "tar", "zstd", "mkfs.ext4", "mkfs.vfat",
+                 "blkid", "lsblk", "mount", "umount"):
+        r = sh(f"command -v {tool}")
+        log(f"tool {tool}: {r.stdout.strip() or 'MISSING'}")
+        if r.returncode != 0:
+            fail("This installer stick is missing a tool it needs. "
+                 "Send logs to Rainier.", f"missing {tool}")
+    layout = read_partition_layout(disk)
+    log("layout: " + json.dumps(layout, sort_keys=True))
+    problems = validate_partition_layout(layout)
+    root, esp = manifest["rootfs"], manifest["esp"]
+    if not problems:
+        if root["uncompressed_size"] > layout[1]["size"] * 0.95:
+            problems.append(
+                f"rootfs {root['uncompressed_size']} does not fit "
+                f"p1 {layout[1]['size']}")
+        if esp["uncompressed_size"] > layout[10]["size"]:
+            problems.append(
+                f"esp {esp['uncompressed_size']} does not fit "
+                f"p10 {layout[10]['size']}")
+    if problems:
+        # Nothing erased, nothing created: this SSD does not have
+        # the layout NookOS needs.
+        fail("This SSD is not set up the way NookOS needs, so "
+             "nothing was erased. Send logs to Rainier.",
+             "; ".join(problems))
+    ensure_dns()
+    last = None
+    for attempt in range(3):
+        try:
+            if attempt:
+                banner("Trying again",
+                       f"Try {attempt + 1} of 3. Keep the power "
+                       "and cable plugged in.")
+                time.sleep(2)
+            _copy_attempt(disk, layout, manifest)
+            break
+        except CopyFail as e:
+            last = e
+            log(f"copy attempt {attempt + 1} failed: {e.plain} "
+                f"[{e.detail}]")
+            sh(f"umount {ESP_MNT} 2>/dev/null; "
+               f"umount {TARGET_MNT} 2>/dev/null; true")
+            time.sleep(3)
+        except Exception as e:
+            import traceback
+            log("copy unexpected:\n" + traceback.format_exc())
+            fail("Something went wrong while copying NookOS. "
+                 "Turn the Nook off and on to try again.", str(e)[:200])
+    else:
+        fail(last.plain if last else "Copying NookOS failed.",
+             last.detail if last else "")
+    bar(100, "Done")
+    banner("Done! Restarting your Nook", "NookOS is installed.")
+    if GUI is not None:
+        GUI.lines = ["Your Nook should start up by itself.",
+                     "Leave the power plugged in.",
+                     "You can take the USB stick out now."]
+        GUI.buttons = []
+        GUI.footer = ""
+        GUI.draw()
+    else:
+        out("   Your Nook should start up by itself.")
+        out("   You can take the USB stick out now.")
+    time.sleep(5)
+    _reboot_now()
 
 
 # ---------- USB microphone test ----------
@@ -2398,6 +2947,16 @@ def main():
     boot = boot_device()
     if boot and name in boot:
         fail("The installer stick looks like the SSD. Stopping to be safe.")
+    # Copy mode needs the existing L4T layout (p1 APP, p10 esp,
+    # p2-p9/p11-p15 preserved). Check before asking to erase;
+    # copy_install re-checks (with sizes) before formatting.
+    _layout = read_partition_layout(name)
+    log("layout (pre-confirm): " + json.dumps(_layout, sort_keys=True))
+    _problems = validate_partition_layout(_layout)
+    if _problems:
+        fail("This SSD is not set up the way NookOS needs, so "
+             "nothing was erased. Send logs to Rainier.",
+             "; ".join(_problems))
     if GUI is not None:
         try:
             confirmed = gui_confirm_erase(size, name)
@@ -2417,26 +2976,14 @@ def main():
         out("   or turn the Jetson off now to cancel.")
         wait_enter("Press ENTER to erase and install")
     connect_network()
-    manifest = fetch_manifest()
-    root = download_and_unpack(manifest)
-    mount_payload(root)
-    sh("sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; true")
-    mic_test()
-    banner("Download complete", "Now installing NookOS on the SSD.")
-    if GUI is not None:
-        GUI.lines=["This part takes a while. Keep the power plugged in.",
-                   "Your Nook will restart by itself when it is done."]
-        GUI.footer=""
-        GUI.draw()
-    time.sleep(2)
-    # Cover daemon keeps a friendly GUI over the text installer stage:
-    # no system/code lines are ever shown. Plain error screen on failure.
-    try:
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--cover"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         stdin=subprocess.DEVNULL, start_new_session=True)
-    except Exception as e:
-        log(f"cover daemon fail {e}")
+    # Whole-OS copy mode (stub13): fetch_manifest syncs + confirms
+    # the time, then copy_install downloads, verifies, copies onto
+    # p1/p10 only, and reboots. It never returns; the fail() below
+    # guarantees subiquity autoinstall can never start by accident.
+    manifest = fetch_manifest(WHOLE_OS_URL)
+    copy_install(name, manifest)
+    fail("Installing stopped. Turn the Nook off and on to try again.",
+         "copy_install returned unexpectedly")
 
 def _crash_files():
     try:
