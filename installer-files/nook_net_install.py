@@ -19,7 +19,7 @@ import email.utils, hashlib, json, os, re, socket, ssl, struct, subprocess, sys,
 MANIFEST_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/installer.json"
 STUB_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/stub.json"
 LOG_SEND_URL = "https://nook.luminoai.pro/api/installer-logs"
-INSTALLER_VERSION = "12.1.0-stub9"
+INSTALLER_VERSION = "12.1.0-stub10"
 TTY = "/dev/tty1"
 WORK = "/run/nook-payload"
 
@@ -2462,13 +2462,18 @@ def _subiquity_running():
     return False
 
 def _cover_failure_confirmed(signal, fatal, first_seen, now,
-                             subiquity_running, log_idle):
+                             subiquity_running, log_idle, work_active=False):
     """Never false-alarm over a running install (02kg4lni preparing,
     f2ehrier installing): a crash file alone is NOT a failure while
     subiquity is still running — non-fatal controllers (timezone)
     leave crash reports and the install carries on behind the cover.
     Confirm only when subiquity is gone, or an explicit fatal log
     line has been seen AND the logs have stopped growing."""
+    if work_active:
+        # AGFK4G (2027-01-01): apt/dpkg actively configuring at
+        # send time, no fatal marker -- never show fail screen
+        # while installer child work is running.
+        return False
     if not signal and not fatal:
         return False
     if not subiquity_running:
@@ -2702,11 +2707,21 @@ def _friendly_stage(fresh, cur):
     # minute zero) -> 'Almost done' for the whole install (8v0udazo).
     import re as _re
     steps=_re.findall(r"Step (\d+)/13", fresh)
-    if not steps and _re.match(r"\d+ of 13:", cur or ""):
-        return cur
+    cur_n=0
+    _m=_re.match(r"(\d+) of 13:", cur or "")
+    if _m: cur_n=int(_m.group(1))
     if steps:
-        n=int(steps[-1])
+        n=max(cur_n,int(steps[-1]))  # monotonic: never go backward
         return f"{n} of 13: {_STEP_NAMES.get(n,'Installing')}"
+    if cur_n:
+        # AGFK4G: header lagged at Step 4 while Step 5 apt ran
+        # (Step 5 logger line fell out of the truncated fresh
+        # chunk). Apt/dpkg activity means at least Step 5.
+        low0=fresh.lower()
+        if cur_n<5 and any(k in low0 for k in
+                ("installing many packages","apt-get install","dpkg")):
+            return f"5 of 13: {_STEP_NAMES[5]}"
+        return cur
     low=fresh.lower()
     # Last keyword in log order wins (2027-01-01: tuple order let
     # an early 'partition' mention stick as "Preparing the SSD"
@@ -2794,7 +2809,7 @@ def cover_mode():
                 grew=size!=log_offsets[lp]
                 with open(lp,errors="replace") as f:
                     if size<log_offsets[lp]: log_offsets[lp]=0
-                    f.seek(log_offsets[lp]); fresh=f.read()[-65536:]
+                    f.seek(log_offsets[lp]); fresh=f.read()
                 log_offsets[lp]=size
                 if any(m in fresh for m in _FATAL_MARKERS): fatal=True
                 new_friendly=_friendly_stage(fresh,friendly)
@@ -2808,10 +2823,13 @@ def cover_mode():
                 friendly=new_friendly
             except OSError: pass
         now=time.time()
-        if _installer_work_active():
+        work_active=_installer_work_active()
+        if work_active:
             last_progress=now; stalled=False
+            # apt/dpkg running = Step 5 at least (AGFK4G lag)
+            friendly=_friendly_stage("apt-get install dpkg",friendly)
         signal_since=now if (signal or fatal) and signal_since is None else (signal_since if (signal or fatal) else None)
-        if _cover_failure_confirmed(signal,fatal,signal_since,now,_subiquity_running(),now-last_progress):
+        if _cover_failure_confirmed(signal,fatal,signal_since,now,_subiquity_running(),now-last_progress,work_active):
             _error_screen(stage, friendly); return
         elapsed=int(now-start); idle=int(now-last_progress)
         if idle>=600 and now>=snooze_until: stalled=True
@@ -2834,7 +2852,7 @@ def cover_mode():
         # ERROR sat 20+ min with no stall/fail screen): 45 min
         # with zero install progress -> fail screen, any step.
         # Keep-waiting snooze defers this too.
-        if idle>=2700 and now>=snooze_until:
+        if idle>=2700 and now>=snooze_until and not work_active:
             _error_screen(stage, friendly); return
         dots=(dots+1)%4
         if stalled:
