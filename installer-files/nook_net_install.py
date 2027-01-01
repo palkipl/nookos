@@ -19,7 +19,7 @@ import email.utils, hashlib, json, os, re, socket, ssl, struct, subprocess, sys,
 MANIFEST_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/installer.json"
 STUB_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/stub.json"
 LOG_SEND_URL = "https://nook.luminoai.pro/api/installer-logs"
-INSTALLER_VERSION = "12.1.0-stub8"
+INSTALLER_VERSION = "12.1.0-stub9"
 TTY = "/dev/tty1"
 WORK = "/run/nook-payload"
 
@@ -2564,7 +2564,10 @@ def _collect_log_text(stage, friendly=""):
                 "/var/log/installer/curtin-install.log",
                 "/var/log/installer/*.log", "/var/log/curtin/*.log",
                 "/run/nook-preseed.log", "/run/nook-hook.log",
-                "/var/log/cloud-init*.log", "/run/nook-net.log"):
+                "/var/log/cloud-init*.log", "/run/nook-net.log",
+                "/target/var/log/apt/term.log",
+                "/target/var/log/apt/history.log",
+                "/target/var/log/dpkg.log"):
         for lp in sorted(_glob.glob(pat)):
             if lp not in paths: paths.append(lp)
     for lp in paths:
@@ -2699,6 +2702,8 @@ def _friendly_stage(fresh, cur):
     # minute zero) -> 'Almost done' for the whole install (8v0udazo).
     import re as _re
     steps=_re.findall(r"Step (\d+)/13", fresh)
+    if not steps and _re.match(r"\d+ of 13:", cur or ""):
+        return cur
     if steps:
         n=int(steps[-1])
         return f"{n} of 13: {_STEP_NAMES.get(n,'Installing')}"
@@ -2730,7 +2735,29 @@ def _is_progress_log(path):
     # addr_change/udev spam while nothing installs. Curtin,
     # preseed and hook logs only grow when work happens; Step
     # lines in the server log are handled separately in cover_mode.
-    return any(k in path for k in ("curtin","nook-preseed","nook-hook"))
+    return any(k in path for k in ("curtin","nook-preseed","nook-hook","dpkg.log","apt/term.log","apt/history.log"))
+
+def _installer_work_active(proc_root="/proc"):
+    """True while apt/dpkg/curtin/hook child work is running.
+
+    Step 5 (2027-01-01 log 4HP7GH) apt-get unpacks for many
+    minutes writing only to target apt/dpkg logs; server log
+    growth is network spam, so idle timers alone would falsely
+    stall/fail a healthy install. Active child = progress."""
+    import glob as _glob
+    needles=("apt-get install","apt-get update","apt update",
+             "/usr/bin/dpkg","curtin in-target",
+             "nookos-jetson-install.sh","nv-update-initrd")
+    for cf in _glob.glob(proc_root+"/*/cmdline"):
+        try:
+            cmd=open(cf,"rb").read().replace(b"\0",b" ").decode("utf-8","replace")
+        except OSError:
+            continue
+        if "nook_net_install" in cmd or "--cover" in cmd:
+            continue
+        if any(n in cmd for n in needles):
+            return True
+    return False
 
 def cover_mode():
     """Friendly cover with real progress: friendly stage parsed from
@@ -2747,7 +2774,9 @@ def cover_mode():
     log_paths=("/var/log/installer/subiquity-server-debug.log",
                "/var/log/installer/subiquity-client-debug.log",
                "/var/log/installer/curtin-install.log",
-               "/run/nook-preseed.log","/run/nook-hook.log")
+               "/run/nook-preseed.log","/run/nook-hook.log",
+               "/target/var/log/dpkg.log",
+               "/target/var/log/apt/term.log")
     log_offsets={}
     for lp in log_paths:
         try: log_offsets[lp]=os.path.getsize(lp)
@@ -2779,6 +2808,8 @@ def cover_mode():
                 friendly=new_friendly
             except OSError: pass
         now=time.time()
+        if _installer_work_active():
+            last_progress=now; stalled=False
         signal_since=now if (signal or fatal) and signal_since is None else (signal_since if (signal or fatal) else None)
         if _cover_failure_confirmed(signal,fatal,signal_since,now,_subiquity_running(),now-last_progress):
             _error_screen(stage, friendly); return

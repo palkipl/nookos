@@ -119,6 +119,10 @@ try:
     text = open("/autoinstall.yaml").read()
 except OSError as e:
     print(f"late-timeout patch skipped: {e}"); raise SystemExit
+if 'timeout 1500 apt-get install' in text:
+    text = text.replace('timeout 1500 apt-get install',
+                        'timeout 2700 apt-get install')
+    print("step5 apt install timeout 1500 -> 2700 (huge package list, log 4HP7GH)")
 if 'echo "kernel version: ' in text:
     text = text.replace('echo "kernel version: ', 'echo "kernel version ')
     print("fixed malformed late-command: dropped colon in kernel version echo")
