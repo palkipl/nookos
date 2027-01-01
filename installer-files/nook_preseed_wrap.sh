@@ -255,13 +255,69 @@ PYEOF
                 || echo "WARNING netplan timeout patch failed" >>"$LOG"
         fi
     done
-    # Release dhcpcd on ethernet only; leave any Wi-Fi lease alone.
-    for iface_path in /sys/class/net/en*; do
-        [ -e "$iface_path" ] || continue
-        iface=$(basename "$iface_path")
-        dhcpcd -x "$iface" >>"$LOG" 2>&1 || true
-        echo "released dhcpcd on $iface" >>"$LOG"
+    # stub8 (log D6J3QQ, 2027-01-01): stub6/7 hand-back was not
+    # enough. This live env has NO io.netplan.Netplan D-Bus
+    # service ("not provided by any .service files"), and
+    # systemd-networkd/resolved fail to start, so real
+    # `netplan generate`/`apply` ALWAYS exit 1 here and
+    # subiquity's network controller ERRORs before curtin.
+    # Fix: shim netplan. generate/apply run the C generate
+    # binary directly (no D-Bus), reload networkd only if it
+    # is already active, and exit 0. The dhcpcd lease that
+    # downloaded the payload stays up for apt; the target
+    # still gets the netplan config subiquity/curtin copies.
+    # Other subcommands pass through to the real netplan.
+    {
+        echo "netplan diag: dbus=$(systemctl is-active dbus 2>/dev/null) networkd=$(systemctl is-active systemd-networkd 2>/dev/null)"
+        ls /usr/share/dbus-1/system-services/io.netplan.Netplan.service \
+           /usr/libexec/netplan-dbus /usr/lib/netplan/generate \
+           /usr/libexec/netplan/generate 2>&1
+    } >>"$LOG" 2>&1 || true
+    if [ -e /usr/sbin/netplan ] \
+        && ! grep -q NOOK-NETPLAN-SHIM /usr/sbin/netplan 2>/dev/null; then
+        mv -f /usr/sbin/netplan /usr/sbin/netplan.nook-real 2>/dev/null || true
+    fi
+    cat > /usr/sbin/netplan <<'SHIMEOF'
+#!/bin/sh
+# NOOK-NETPLAN-SHIM: live installer env has no io.netplan.Netplan
+# D-Bus service, so real netplan generate/apply exit 1 and
+# subiquity ERRORs before installing. Generate directly, exit 0.
+LOG=/run/nook-netplan-shim.log
+gen() {
+    for g in /usr/libexec/netplan/generate /usr/lib/netplan/generate \
+             /lib/netplan/generate; do
+        if [ -x "$g" ]; then
+            timeout 30 "$g" "$@" >>"$LOG" 2>&1
+            echo "shim generate rc=$? via $g" >>"$LOG" 2>/dev/null
+            return 0
+        fi
     done
+    echo "shim: no netplan generate binary found" >>"$LOG" 2>/dev/null
+    return 0
+}
+case "$1" in
+    generate)
+        shift; gen "$@"; exit 0 ;;
+    apply)
+        gen
+        if [ "$(systemctl is-active systemd-networkd 2>/dev/null)" = active ]; then
+            timeout 10 networkctl reload >>"$LOG" 2>&1 || true
+        fi
+        echo "shim apply ok" >>"$LOG" 2>/dev/null
+        exit 0 ;;
+    *)
+        if [ -x /usr/sbin/netplan.nook-real ]; then
+            exec /usr/sbin/netplan.nook-real "$@"
+        fi
+        exit 0 ;;
+esac
+SHIMEOF
+    chmod 755 /usr/sbin/netplan 2>/dev/null || true
+    mkdir -p /usr/local/bin /usr/local/sbin 2>/dev/null || true
+    cp -f /usr/sbin/netplan /usr/local/bin/netplan 2>/dev/null || true
+    cp -f /usr/sbin/netplan /usr/local/sbin/netplan 2>/dev/null || true
+    chmod 755 /usr/local/bin/netplan /usr/local/sbin/netplan 2>/dev/null || true
+    echo "netplan shim installed (generate/apply exit 0, no D-Bus)" >>"$LOG"
     rm -f /run/systemd/network/99-nook.network 2>/dev/null || true
     # Pre-write the exact config subiquity will apply; move any
     # conflicting live netplan files aside first.
@@ -285,16 +341,28 @@ network:
       optional: true
 EOF
     chmod 600 /etc/netplan/00-installer-config.yaml 2>/dev/null || true
-    systemctl unmask systemd-networkd systemd-resolved >>"$LOG" 2>&1 || true
-    systemctl start systemd-networkd >>"$LOG" 2>&1 || true
-    systemctl start systemd-resolved >>"$LOG" 2>&1 || true
-    timeout 30 netplan generate >>"$LOG" 2>&1 \
-        && echo "netplan generate ok" >>"$LOG" \
+    # Do NOT start networkd/resolved or release dhcpcd: both
+    # failed/flapped in the live env (D6J3QQ) and the existing
+    # lease is the working network. Shim apply is the no-op
+    # subiquity needs; target config is already written above.
+    timeout 30 /usr/sbin/netplan generate >>"$LOG" 2>&1 \
+        && echo "netplan generate ok (shim)" >>"$LOG" \
         || echo "WARNING netplan generate failed (see above)" >>"$LOG"
-    timeout 90 netplan apply >>"$LOG" 2>&1 \
-        && echo "netplan apply ok (pre-applied for subiquity)" >>"$LOG" \
+    timeout 30 /usr/sbin/netplan apply >>"$LOG" 2>&1 \
+        && echo "netplan apply ok (shim, pre-applied for subiquity)" >>"$LOG" \
         || echo "WARNING netplan apply failed here; subiquity will retry" >>"$LOG"
+    cat /run/nook-netplan-shim.log >>"$LOG" 2>/dev/null || true
     ip -4 -br addr >>"$LOG" 2>&1 || true
+    # Safety: if ethernet somehow lost IPv4, get a lease back.
+    if ! ip -4 -br addr show scope global 2>/dev/null | grep -q '^en'; then
+        for iface_path in /sys/class/net/en*; do
+            [ -e "$iface_path" ] || continue
+            iface=$(basename "$iface_path")
+            echo "no IPv4 on $iface; dhcpcd restore" >>"$LOG"
+            timeout 45 dhcpcd -4 -1 -t 30 --noarp "$iface" >>"$LOG" 2>&1 || true
+        done
+        ip -4 -br addr >>"$LOG" 2>&1 || true
+    fi
 }
 
 verify() {

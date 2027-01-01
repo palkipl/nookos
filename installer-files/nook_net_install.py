@@ -19,7 +19,7 @@ import email.utils, hashlib, json, os, re, socket, ssl, struct, subprocess, sys,
 MANIFEST_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/installer.json"
 STUB_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/stub.json"
 LOG_SEND_URL = "https://nook.luminoai.pro/api/installer-logs"
-INSTALLER_VERSION = "12.1.0-stub7"
+INSTALLER_VERSION = "12.1.0-stub8"
 TTY = "/dev/tty1"
 WORK = "/run/nook-payload"
 
