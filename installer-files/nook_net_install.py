@@ -18,6 +18,8 @@ import email.utils, hashlib, json, os, re, socket, ssl, struct, subprocess, sys,
 
 MANIFEST_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/installer.json"
 STUB_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/stub.json"
+LOG_SEND_URL = "https://nook.luminoai.pro/api/installer-logs"
+INSTALLER_VERSION = "12.1.0-stub7"
 TTY = "/dev/tty1"
 WORK = "/run/nook-payload"
 
@@ -108,17 +110,24 @@ def fail(msg, detail=""):
             GUI.add_line("Nothing was installed. Your SSD was not erased yet unless the install had already started.")
             GUI.add_line("Check your internet connection, then turn the Jetson off and on to try again.")
             GUI.footer = "Turn the Jetson off and on to try again"
-            GUI.buttons = [("problems", "Show problems", _C_TEAL_D)]
+            GUI.buttons = [("sendlogs", "Send logs to Rainier", _C_TEAL), ("problems", "Show problems", _C_TEAL_D)]
             GUI.draw()
             # Details only if tapped; otherwise friendly screen stays.
             while True:
                 ev = GUI.wait_event(timeout=3600)
-                if ev[0] == "tap" and GUI.hit_id(ev[1], ev[2]) == "problems":
+                if ev[0] == "tap" and GUI.hit_id(ev[1], ev[2]) == "sendlogs":
+                    _send_logs_screen("preparing")
+                    GUI.set_screen("Something went wrong", msg)
+                    GUI.lines = ["Turn the Jetson off and on to try again."]
+                    GUI.buttons = [("sendlogs", "Send logs to Rainier", _C_TEAL), ("problems", "Show problems", _C_TEAL_D)]
+                    GUI.footer = ""
+                    GUI.draw()
+                elif ev[0] == "tap" and GUI.hit_id(ev[1], ev[2]) == "problems":
                     if detail: log("detail: "+detail)
                     _show_problems("preparing")
                     GUI.set_screen("Something went wrong", msg)
                     GUI.lines = ["Turn the Jetson off and on to try again."]
-                    GUI.buttons = [("problems", "Show problems", _C_TEAL_D)]
+                    GUI.buttons = [("sendlogs", "Send logs to Rainier", _C_TEAL), ("problems", "Show problems", _C_TEAL_D)]
                     GUI.footer = ""
                     GUI.draw()
                 elif ev[0] is None:
@@ -2523,6 +2532,116 @@ def _problems_lines(stage, friendly=""):
         for t in tail: lines.append(t.strip()[:110])
     return lines
 
+
+# ---------- send logs to Rainier (tap only, never automatic) ----------
+_SECRET_PATTERNS = [
+    (re.compile(r'(?im)^(.*authorization\s*[:=]\s*).*$'), r'\1[removed]'),
+    (re.compile(r'(?i)(Bearer\s+)\S+'), r'\1[removed]'),
+    # key=value / key: value / "key": "value" for secret-ish keys
+    (re.compile(r'(?i)((?:wifi[_-]?)?(?:password|passwd|psk|passphrase|secret|token|api[_-]?key|authorization|auth|credential|private[_-]?key)\s*["\']?\s*[:=]\s*)("[^"]*"|\'[^\']*\'|\S+)'), r'\1"[removed]"'),
+    (re.compile(r'(?i)(psk=)[0-9a-f]{32,}'), r'\1[removed]'),
+    # wpa_supplicant / netplan style blocks: drop whole secret lines
+    (re.compile(r'(?im)^.*\b(?:psk|password|passphrase)\b.*$'), '[removed secret line]'),
+]
+def _scrub_secrets(text):
+    """Remove Wi-Fi passwords and other secrets before logs leave
+    the Nook. Conservative: whole lines naming a password/psk go."""
+    out = text
+    for pat, repl in _SECRET_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
+def _collect_log_text(stage, friendly=""):
+    import glob as _glob
+    parts = [f"installer: {INSTALLER_VERSION}",
+             f"stage: {stage}", f"step: {friendly}",
+             "sent: " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())]
+    parts += _problems_lines(stage, friendly)
+    # fuller tails than the photo pages (last 2000 lines each)
+    paths = []
+    for pat in ("/var/log/installer/subiquity-server-debug.log",
+                "/var/log/installer/subiquity-client-debug.log",
+                "/var/log/installer/curtin-install.log",
+                "/var/log/installer/*.log", "/var/log/curtin/*.log",
+                "/run/nook-preseed.log", "/run/nook-hook.log",
+                "/var/log/cloud-init*.log", "/run/nook-net.log"):
+        for lp in sorted(_glob.glob(pat)):
+            if lp not in paths: paths.append(lp)
+    for lp in paths:
+        try:
+            with open(lp, errors="replace") as f:
+                tail = f.read().splitlines()[-2000:]
+        except OSError:
+            continue
+        parts.append(f"\n===== {lp} (last {len(tail)} lines) =====")
+        parts += tail
+    for cf in sorted(_crash_files()):
+        parts.append("crash file: " + os.path.basename(cf))
+        try:
+            with open(cf, errors="replace") as f:
+                parts += f.read().splitlines()[-200:]
+        except OSError:
+            pass
+    return _scrub_secrets("\n".join(parts))
+
+def _send_logs(stage, friendly=""):
+    """POST gzipped scrubbed logs; returns 6-char code. Raises on failure."""
+    import gzip
+    payload = gzip.compress(_collect_log_text(stage, friendly).encode("utf-8", "replace"))
+    if len(payload) > 5 * 1024 * 1024:
+        payload = gzip.compress(_collect_log_text(stage, friendly)[-2000000:].encode("utf-8", "replace"))
+    req = urllib.request.Request(LOG_SEND_URL, data=payload, method="POST",
+        headers={"Content-Type": "application/gzip",
+                 "User-Agent": "NookOS-installer/" + INSTALLER_VERSION})
+    ctx = ssl.create_default_context()
+    with urllib.request.urlopen(req, timeout=60, context=ctx) as r:
+        data = json.loads(r.read().decode("utf-8", "replace"))
+    code = str(data.get("code", "")).strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{6}", code):
+        raise ValueError("bad code from server")
+    return code
+
+def _send_logs_screen(stage, friendly=""):
+    """Plain-words send flow. Only ever called from a tap."""
+    while True:
+        GUI.set_screen("Send logs to Rainier",
+                       "Sends installer logs to your server. No Wi-Fi password.")
+        GUI.lines = ["Rainier can read them, then delete them.",
+                     "They are deleted by themselves after a day.",
+                     "Tap Send when you are ready."]
+        GUI.buttons = [("send", "Send logs", _C_TEAL), ("back", "Back", _C_TEAL_D)]
+        GUI.footer = ""; GUI.draw()
+        ev = GUI.wait_event(timeout=3600)
+        hid = GUI.hit_id(ev[1], ev[2]) if ev[0] == "tap" else None
+        if hid == "back" or ev[0] is None or (ev[0] == "key" and ev[1] in ("q", "Q")):
+            return
+        if hid != "send" and ev != ("key", "enter"):
+            continue
+        GUI.set_screen("Sending logs", "One moment...")
+        GUI.lines = ["Keep the cable and power plugged in."]
+        GUI.buttons = []; GUI.footer = ""; GUI.draw()
+        try:
+            code = _send_logs(stage, friendly)
+        except Exception as e:
+            log(f"send logs failed: {e}")
+            GUI.set_screen("Logs did not send",
+                           "Check the cable is plugged in, then try again.")
+            GUI.lines = ["Nothing was sent."]
+            GUI.buttons = [("retry", "Try again", _C_TEAL), ("back", "Back", _C_TEAL_D)]
+            GUI.footer = ""; GUI.draw()
+            ev = GUI.wait_event(timeout=3600)
+            hid = GUI.hit_id(ev[1], ev[2]) if ev[0] == "tap" else None
+            if hid == "retry":
+                continue
+            return
+        GUI.set_screen("Sent", f"Tell Rainier code {code}")
+        GUI.lines = [f"Code: {code}",
+                     "Rainier will read the logs, then delete them."]
+        GUI.buttons = [("back", "Back", _C_TEAL)]
+        GUI.footer = ""; GUI.draw()
+        GUI.wait_event(timeout=3600)
+        return
+
 def _show_problems(stage, friendly=""):
     """Paged problems viewer: Back / Prev / Next, nothing truncated.
     Keyboard: n=next b=prev q=back."""
@@ -2532,9 +2651,9 @@ def _show_problems(stage, friendly=""):
     page=0
     while True:
         GUI.set_screen(f"Problems {page+1}/{pages}",
-                       "Take a photo of each page. Tap Next for more.")
+                       "Tap Send logs, or take a photo of each page.")
         GUI.lines=lines[page*per:(page+1)*per]
-        GUI.buttons=[("back","Back",_C_TEAL)]
+        GUI.buttons=[("back","Back",_C_TEAL),("sendlogs","Send logs",_C_TEAL)]
         if page>0: GUI.buttons.append(("prev","Prev page",_C_TEAL_D))
         if page<pages-1: GUI.buttons.append(("next","Next page",_C_TEAL_D))
         GUI.footer=""; GUI.draw()
@@ -2543,6 +2662,7 @@ def _show_problems(stage, friendly=""):
             hid=GUI.hit_id(ev[1],ev[2])
             if hid=="next" and page<pages-1: page+=1; continue
             if hid=="prev" and page>0: page-=1; continue
+            if hid=="sendlogs": _send_logs_screen(stage, friendly); continue
             if hid=="back": return
         elif ev[0]=="key":
             if ev[1] in ("n","N") and page<pages-1: page+=1; continue
@@ -2559,10 +2679,12 @@ def _error_screen(stage, friendly=""):
         GUI.lines=["Turn your Nook off and on to try again.",
                    f"It stopped while {stage}."]
         if friendly: GUI.lines.append(f"Step: {friendly}")
-        GUI.buttons=[("problems","Show problems",_C_TEAL_D)]
+        GUI.buttons=[("sendlogs","Send logs to Rainier",_C_TEAL),("problems","Show problems",_C_TEAL_D)]
         GUI.footer=""; GUI.draw()
         ev=GUI.wait_event(timeout=3600)
-        if (ev[0]=="tap" and GUI.hit_id(ev[1],ev[2])=="problems") or (ev[0]=="key" and ev[1] in ("p","P")):
+        if ev[0]=="tap" and GUI.hit_id(ev[1],ev[2])=="sendlogs":
+            _send_logs_screen(stage, friendly)
+        elif (ev[0]=="tap" and GUI.hit_id(ev[1],ev[2])=="problems") or (ev[0]=="key" and ev[1] in ("p","P")):
             _show_problems(stage, friendly)
 
 _STEP_NAMES={1:"Getting the installer ready",2:"Preparing the system",
