@@ -1,6 +1,6 @@
 {
   "channel": "stub",
-  "version": "12.1.0-stub4",
+  "version": "12.1.0-stub5",
   "notes": "Flash-once stub: newest installer code, fetched over cable/Ethernet only. Update files + sha256 here to ship a fix without reflashing.",
   "files": [
     {
@@ -11,8 +11,8 @@
     },
     {
       "file": "nook_preseed_wrap.sh",
-      "size": 8143,
-      "sha256": "82b525c7c4cd438f4d0909195241cdfc6191054f5c7cb242e0c4f203404477fc",
+      "size": 12990,
+      "sha256": "8314d56575c3536af2c5c28895200c91eeb4bef47653d01a60333e3f2b17d52b",
       "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nook_preseed_wrap.sh"
     },
     {

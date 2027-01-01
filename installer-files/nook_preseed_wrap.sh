@@ -92,14 +92,37 @@ fix_updates /ai/jetsoniso_orin-ai.yaml /ai/jetsoniso_thor-ai.yaml \
 # can never freeze the install for hours again; the error stays in
 # the log for Show problems. Text transform on the generated yaml
 # only; advisory, never fail preparation over it.
+#
+# 2027-01-01 Show problems photos (stub4 run): the real root cause
+# of the "step 12" hang was NOT a hung efibootmgr and NOT the
+# timeout patch. Subiquity rejected the whole config at load:
+# AutoinstallValidationError "Malformed autoinstall in
+# 'late-commands' section", then sat in ERROR behind the cover
+# screen. Reproduced locally on the a8c60r8m template: late-command
+# item 18 (the KVER line) parses as a YAML *mapping*, not a string,
+# because it is a plain (unquoted) scalar containing
+#   echo "kernel version: ${KVER:-unknown}"
+# and YAML reads "kernel version: ..." as key: value. The colon was
+# added when that line was hardened (post-es6sggnc), so every build
+# since has been malformed from the start; the cover screen's step
+# reading was just leftover log text. Fix here (template on the
+# stick cannot change without reflashing): drop that colon, then
+# validate the patched file the way subiquity does (command items
+# must be strings or lists of strings, updates/shutdown enums) and
+# repair any remaining mapping item by re-joining key/value and
+# re-dumping, so a malformed section can never reach subiquity.
 fix_late_timeouts() {
     python3 - "$LOG" <<'PYEOF' >>"$LOG" 2>&1 || true
 import re, sys
 log = sys.argv[1]
 try:
-    lines = open("/autoinstall.yaml").read().splitlines(True)
+    text = open("/autoinstall.yaml").read()
 except OSError as e:
     print(f"late-timeout patch skipped: {e}"); raise SystemExit
+if 'echo "kernel version: ' in text:
+    text = text.replace('echo "kernel version: ', 'echo "kernel version ')
+    print("fixed malformed late-command: dropped colon in kernel version echo")
+lines = text.splitlines(True)
 # token wraps (work inside $() and multi-line bash -c too)
 TOKENS = [(r"\befibootmgr\b", "timeout 30 efibootmgr"),
           (r"\bnv-update-initrd\b", "timeout 600 nv-update-initrd"),
@@ -134,12 +157,84 @@ for ln in lines:
     out.append(ln)
 open("/autoinstall.yaml", "w").writelines(out)
 print(f"late-timeout patch: {changed} lines wrapped")
+# Validate like subiquity (autoinstall-schema.json): command items
+# string|array[string]; updates security|all; shutdown
+# reboot|poweroff; version 1. Repair a mapping command item (the
+# colon-in-plain-scalar trap) instead of letting subiquity reject
+# the whole config and hang in ERROR behind the cover screen.
+try:
+    import yaml
+    doc = yaml.safe_load(open("/autoinstall.yaml"))
+    repaired = False
+    if isinstance(doc, dict):
+        if doc.get("updates") not in (None, "security", "all"):
+            print(f"repairing updates {doc['updates']!r} -> security")
+            doc["updates"] = "security"; repaired = True
+        if doc.get("shutdown") not in (None, "reboot", "poweroff"):
+            print(f"repairing shutdown {doc['shutdown']!r} -> reboot")
+            doc["shutdown"] = "reboot"; repaired = True
+        for sect in ("early-commands", "late-commands", "error-commands"):
+            items = doc.get(sect)
+            if not isinstance(items, list):
+                continue
+            for i, item in enumerate(items):
+                if isinstance(item, dict) and len(item) == 1:
+                    (k, v), = item.items()
+                    items[i] = f"{k}: {v}"
+                    print(f"repaired {sect}[{i}] mapping -> string")
+                    repaired = True
+    if repaired:
+        with open("/autoinstall.yaml", "w") as f:
+            yaml.safe_dump(doc, f, default_flow_style=False,
+                           allow_unicode=True, width=10**9, sort_keys=False)
+        print("autoinstall.yaml re-dumped after repair")
+except Exception as e:
+    print(f"autoinstall validation/repair skipped: {e}")
 PYEOF
 }
 
 verify() {
     [ -s /autoinstall.yaml ] || return 1
-    python3 -c 'import yaml,sys; yaml.safe_load(open("/autoinstall.yaml"))' >>"$LOG" 2>&1 || return 1
+    # Parse AND schema-check the sections subiquity validates, so a
+    # malformed config fails here visibly (retry / fail screen)
+    # instead of subiquity sitting in ERROR behind the cover screen
+    # for hours (2026-12-30 updates:none, 2027-01-01 late-commands
+    # mapping item). Mirrors autoinstall-schema.json for the
+    # sections this template uses; unknown sections pass through.
+    python3 - >>"$LOG" 2>&1 <<'PYEOF' || return 1
+import sys, yaml
+doc = yaml.safe_load(open("/autoinstall.yaml"))
+assert isinstance(doc, dict), "autoinstall is not a mapping"
+assert doc.get("version") == 1, f"version {doc.get('version')!r} != 1"
+if "updates" in doc:
+    assert doc["updates"] in ("security", "all"), f"updates {doc['updates']!r}"
+if "shutdown" in doc:
+    assert doc["shutdown"] in ("reboot", "poweroff"), f"shutdown {doc['shutdown']!r}"
+for sect in ("early-commands", "late-commands", "error-commands"):
+    if sect not in doc:
+        continue
+    assert isinstance(doc[sect], list), f"{sect} is not a list"
+    for i, item in enumerate(doc[sect]):
+        ok = isinstance(item, str) or (
+            isinstance(item, list) and all(isinstance(x, str) for x in item))
+        assert ok, f"{sect}[{i}] is {type(item).__name__}: {item!r:.200}"
+apt = doc.get("apt") or {}
+if "fallback" in apt:
+    assert apt["fallback"] in ("abort", "continue-anyway", "offline-install"), apt["fallback"]
+for k in ("preserve_sources_list", "geoip"):
+    if k in apt:
+        assert isinstance(apt[k], bool), f"apt.{k} {apt[k]!r}"
+net = doc.get("network") or {}
+if net:
+    inner = net.get("network", net)
+    assert inner.get("version") == 2, f"network version {inner.get('version')!r}"
+for sect in ("storage", "reporting", "user-data"):
+    if sect in doc:
+        assert isinstance(doc[sect], dict), f"{sect} is not a mapping"
+print("autoinstall schema check ok:",
+      {k: (len(v) if isinstance(v, list) else type(v).__name__)
+       for k, v in doc.items()})
+PYEOF
     echo "leftover placeholders (advisory):" >>"$LOG"
     grep -v '^[[:space:]]*#' /autoinstall.yaml | grep -o 'CHANGE_[A-Z0-9_]*' | sort -u >>"$LOG" 2>/dev/null || true
     return 0
