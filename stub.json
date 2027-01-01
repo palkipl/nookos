@@ -1,6 +1,6 @@
 {
   "channel": "stub",
-  "version": "12.1.0-stub11",
+  "version": "12.1.0-stub12",
   "notes": "Flash-once stub: newest installer code, fetched over cable/Ethernet only. Update files + sha256 here to ship a fix without reflashing.",
   "files": [
     {
@@ -17,8 +17,8 @@
     },
     {
       "file": "nookos-jetson-install.sh",
-      "size": 4480,
-      "sha256": "3fb1bce6a3dfa374421a81c5806db286ad538c275fbe477f5e0bd38f9496ec06",
+      "size": 5773,
+      "sha256": "ac23428236e17cdddb393fbb38a9c8a865902e2304a97e85dfadee4daf694083",
       "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nookos-jetson-install.sh"
     }
   ]

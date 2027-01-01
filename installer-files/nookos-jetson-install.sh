@@ -82,6 +82,41 @@ timeout 180 chroot "$T" /bin/bash -c '
 ' || true
 
 
+log "target network: NetworkManager owns cable DHCP"
+# Installer live env needs renderer: networkd (netplan shim), but the
+# installed system runs NetworkManager (Wi-Fi setup needs it) and
+# systemd-networkd is not enabled there. Leaving renderer: networkd in
+# the target meant no DHCP on first boot -> firstboot could not fetch
+# cage -> black screen forever (2027-01-01, log 5EUD6P install).
+mkdir -p "$T/etc/netplan"
+cat > "$T/etc/netplan/00-installer-config.yaml" <<'EOF'
+network:
+  version: 2
+  renderer: NetworkManager
+  ethernets:
+    eth0:
+      match:
+        name: "en*"
+      dhcp4: true
+      dhcp6: false
+      optional: true
+EOF
+chmod 600 "$T/etc/netplan/00-installer-config.yaml"
+# Firstboot must not mark itself done (and reboot into a black kiosk)
+# if the kiosk stack never arrived; leave it enabled to retry next boot.
+FB="$T/opt/nookos/scripts/nookos-jetson-firstboot.sh"
+if [ -f "$FB" ] && ! grep -q "cage missing" "$FB"; then
+  python3 - "$FB" <<'PYEOF' || true
+import sys
+p = sys.argv[1]
+s = open(p).read()
+guard = 'command -v cage >/dev/null || { echo "cage missing, will retry next boot"; exit 0; }\n'
+s = s.replace("touch /var/lib/nookos-jetson-firstboot-done",
+              guard + "touch /var/lib/nookos-jetson-firstboot-done", 1)
+open(p, "w").write(s)
+PYEOF
+fi
+
 log "removing installer-only apt allowances"
 # AllowInsecure was only so the offline pool (signed with a key the
 # target does not trust yet) could be used during install.
