@@ -2048,6 +2048,40 @@ def stream_parts_to_tar(parts, dest, fmt, pct_from, pct_to, label,
                        "Turn the Nook off and on to try again.",
                        f"tar rc={tar.returncode} {tar_err[-200:]}")
 
+def preflight_parts(manifest):
+    """Probe every part URL (1 KB range GET) BEFORE anything is
+    erased. Log XR7C3C: the whole-os release was still a draft, so
+    every part 404'd -- but only after mkfs had already wiped p1/p10.
+    Never format first and discover the download is missing after."""
+    parts = (manifest["rootfs"]["parts"] + manifest["esp"]["parts"])
+    banner("Checking the download",
+           "Making sure NookOS is ready before erasing anything.")
+    for i, p in enumerate(parts):
+        bar(1, f"Checking the download ({i + 1} of {len(parts)})")
+        ok = False
+        last = ""
+        for attempt in range(3):
+            cmd = ["curl", "-fsL", "-r", "0-1023", "-o", "/dev/null",
+                   "--connect-timeout", "20", "--max-time", "60"]
+            cafile = ca_file()
+            if cafile:
+                cmd += ["--cacert", cafile]
+            cmd.append(p["url"])
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            log(f"preflight {p['file']} attempt {attempt + 1} "
+                f"rc={r.returncode} {(r.stderr or '').strip()[-160:]}")
+            if r.returncode == 0:
+                ok = True
+                break
+            last = (r.stderr or "").strip()[-160:]
+            time.sleep(3)
+        if not ok:
+            fail("NookOS could not be downloaded, so nothing was "
+                 "erased. Check the internet cable, then try again. "
+                 "If it keeps happening, send logs to Rainier.",
+                 f"preflight {p['file']} failed: {last}")
+    log("preflight: all parts reachable")
+
 def _copy_attempt(disk, layout, manifest):
     """One format+copy pass. Raises CopyFail; caller may retry."""
     global _FAIL_STAGE
@@ -2226,6 +2260,7 @@ def copy_install(disk, raw_manifest):
              "nothing was erased. Send logs to Rainier.",
              "; ".join(problems))
     ensure_dns()
+    preflight_parts(manifest)  # before any mkfs: XR7C3C
     last = None
     for attempt in range(3):
         try:

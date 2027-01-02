@@ -1,12 +1,12 @@
 {
   "channel": "stub",
-  "version": "12.1.0-stub13",
+  "version": "12.1.0-stub14",
   "notes": "Flash-once stub: newest installer (whole-OS copy mode), fetched over cable/Ethernet only.",
   "files": [
     {
       "file": "nook_net_install.py",
-      "size": 146053,
-      "sha256": "13398538d5617ef4a1e665b9ad3f8fa5151c5e90e5f6bb5492fc8d776e156f75",
+      "size": 147707,
+      "sha256": "06a6af3dbc18dae35c29b849a7813bc30dddb73d9fe07d23428f9314672fa090",
       "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nook_net_install.py"
     },
     {
