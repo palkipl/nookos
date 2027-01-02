@@ -1,25 +1,25 @@
 {
   "channel": "stub",
-  "version": "12.1.0-stub14",
-  "notes": "Flash-once stub: newest installer (whole-OS copy mode), fetched over cable/Ethernet only.",
   "files": [
     {
       "file": "nook_net_install.py",
-      "size": 147707,
-      "sha256": "06a6af3dbc18dae35c29b849a7813bc30dddb73d9fe07d23428f9314672fa090",
+      "sha256": "38e027cd6b050bf3c77777cb42a3f45f6374a663fbadcecfc6c828a238a3d053",
+      "size": 151230,
       "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nook_net_install.py"
     },
     {
       "file": "nook_preseed_wrap.sh",
-      "size": 23621,
       "sha256": "1a1b355be6d857cb9169c534a8c0c30974686578be223773fcab1dfda45482a6",
+      "size": 23621,
       "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nook_preseed_wrap.sh"
     },
     {
       "file": "nookos-jetson-install.sh",
-      "size": 5773,
       "sha256": "ac23428236e17cdddb393fbb38a9c8a865902e2304a97e85dfadee4daf694083",
+      "size": 5773,
       "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nookos-jetson-install.sh"
     }
-  ]
+  ],
+  "notes": "Flash-once stub: newest installer (whole-OS copy mode), fetched over cable/Ethernet only.",
+  "version": "12.1.0-stub15"
 }

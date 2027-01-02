@@ -17,21 +17,27 @@
     "parts": [
       {
         "file": "nookos-rootfs.tar.zst.part-00",
+        "sha256": "b47f3548a988282cd88f00b3b0f6cbe41ace41ef69aaa6a9502b38273deb6cc5",
         "size": 419430400,
-        "sha256": "5086430873161f5b912fd35c400c3d559fbe6782e4e6eefea7a4f9b6922becb5",
         "url": "https://github.com/palkipl/nookos/releases/download/whole-os-12.1.0/nookos-rootfs.tar.zst.part-00"
       },
       {
         "file": "nookos-rootfs.tar.zst.part-01",
+        "sha256": "929378a2b3dd7ae4966549d6d9545ccf494c60fed423a1208d72983e82f9a60a",
         "size": 419430400,
-        "sha256": "3cdadb9f0bf2bf42f06cbdcc0fbc61599dd2b42fabefb8a72b8d8dd476fac2cb",
         "url": "https://github.com/palkipl/nookos/releases/download/whole-os-12.1.0/nookos-rootfs.tar.zst.part-01"
       },
       {
         "file": "nookos-rootfs.tar.zst.part-02",
-        "size": 366634976,
-        "sha256": "b061895ff14e2103022a1b6b83d7e7eeaddd5539d1f6d1bf043bf91cd51095cf",
+        "sha256": "7ca93cf03eaafe4f9ae9fb7c1240cdfc09120be1aa4c864d91397fc2150adb84",
+        "size": 419430400,
         "url": "https://github.com/palkipl/nookos/releases/download/whole-os-12.1.0/nookos-rootfs.tar.zst.part-02"
+      },
+      {
+        "file": "nookos-rootfs.tar.zst.part-03",
+        "sha256": "d0b3b8a4ef65b5cdf5deba4492f8f89b531a243905898c712903797630f6dec7",
+        "size": 127990083,
+        "url": "https://github.com/palkipl/nookos/releases/download/whole-os-12.1.0/nookos-rootfs.tar.zst.part-03"
       }
     ],
     "uncompressed_size": 4016701440
