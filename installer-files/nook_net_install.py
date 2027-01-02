@@ -1877,7 +1877,7 @@ def extlinux_referenced_files(text):
     """Kernel/initrd paths named by LINUX/KERNEL/INITRD lines."""
     refs = []
     for line in text.splitlines():
-        m = re.match(r"\s*(?:LINUX|KERNEL|INITRD)\s+(\S+)", line, re.I)
+        m = re.match(r"\s*(?:LINUX|KERNEL|INITRD|FDT)\s+(\S+)", line, re.I)
         if m:
             refs.append(m.group(1).lstrip("/"))
     return refs
@@ -2139,6 +2139,49 @@ def _copy_attempt(disk, layout, manifest):
         sh("sync")
         _run(["umount", TARGET_MNT], timeout=120)
 
+
+def parse_efibootmgr(text):
+    """efibootmgr -v output -> {bootnum: line} for Boot#### entries."""
+    entries={}
+    for line in text.splitlines():
+        m=re.match(r"Boot([0-9A-Fa-f]{4})\*?\s+(.*)",line)
+        if m: entries[m.group(1).upper()]=m.group(2)
+    return entries
+
+def ensure_efi_boot_entry(disk):
+    """Point UEFI boot at the NVMe ESP so L4TLauncher loads
+    APP/extlinux instead of falling back to the recovery partition
+    ("failed to boot recovery 0 partition / Android image header
+    not seen", 2027-01-01). Fail-soft: log only, never fail install
+    (live env may have no efivars)."""
+    try:
+        r=sh("command -v efibootmgr")
+        if r.returncode!=0:
+            log("efibootmgr missing; boot entry not set"); return
+        r=sh("efibootmgr -v 2>/dev/null")
+        log(f"efibootmgr rc={r.returncode}")
+        if r.returncode!=0:
+            log("efivars unavailable; boot entry not set"); return
+        entries=parse_efibootmgr(r.stdout)
+        num=None
+        for n,line in entries.items():
+            if "NookOS" in line and "BOOTAA64" in line.upper():
+                num=n; break
+        if num is None:
+            r=sh(f"efibootmgr -c -d /dev/{disk} -p 10 -L NookOS "
+                 f"-l '\\EFI\\BOOT\\BOOTAA64.efi' 2>/dev/null")
+            log(f"efibootmgr create rc={r.returncode}")
+            entries=parse_efibootmgr(r.stdout)
+            for n,line in entries.items():
+                if "NookOS" in line:
+                    num=n; break
+        if num:
+            order=[num]+[n for n in entries if n!=num]
+            r=sh("efibootmgr -o "+",".join(order)+" 2>/dev/null")
+            log(f"efibootmgr BootOrder {num} first rc={r.returncode}")
+    except Exception as e:
+        log(f"ensure_efi_boot_entry: {e}")
+
 def _finish_target(disk, layout):
     """UUID fixups + machine-id reset on the mounted target."""
     global _FAIL_STAGE
@@ -2176,6 +2219,41 @@ def _finish_target(disk, layout):
     with open(extlinux, "w") as f:
         f.write(text)
     log("extlinux root=PARTUUID set")
+    # Boot chain verification + perms: root must be traversable
+    # (rootfs tar ./ was 0700), boot files readable, ESP loader
+    # present. Missing any -> plain fail, never reboot into the
+    # recovery-partition fallback.
+    for d in (TARGET_MNT, os.path.join(TARGET_MNT,"boot"),
+              os.path.join(TARGET_MNT,"boot/extlinux")):
+        try: os.chmod(d,0o755)
+        except OSError as e: log(f"chmod {d}: {e}")
+    for rel in ("boot/Image","boot/initrd",
+                "boot/extlinux/extlinux.conf"):
+        fp=os.path.join(TARGET_MNT,rel)
+        if not os.path.isfile(fp) or os.path.getsize(fp)==0:
+            raise CopyFail("The downloaded NookOS is missing a "
+                           "startup file. Send logs to Rainier.",
+                           f"missing/empty {rel}")
+        try: os.chmod(fp,0o644)
+        except OSError: pass
+        log(f"boot file ok {rel} {os.path.getsize(fp)}")
+    esp_efi=os.path.join(ESP_MNT,"EFI/BOOT/BOOTAA64.efi")
+    if not os.path.isfile(esp_efi) or os.path.getsize(esp_efi)==0:
+        raise CopyFail("The downloaded NookOS is missing its "
+                       "startup loader. Send logs to Rainier.",
+                       "no EFI/BOOT/BOOTAA64.efi on ESP")
+    log(f"boot file ok EFI/BOOT/BOOTAA64.efi {os.path.getsize(esp_efi)}")
+    # Extra extlinux copy on ESP (some L4TLauncher builds look
+    # there first); harmless if ignored.
+    try:
+        esp_ext=os.path.join(ESP_MNT,"extlinux")
+        os.makedirs(esp_ext,exist_ok=True)
+        with open(os.path.join(esp_ext,"extlinux.conf"),"w") as f:
+            f.write(text)
+        log("extlinux also copied to ESP")
+    except OSError as e:
+        log(f"ESP extlinux copy: {e}")
+    ensure_efi_boot_entry(disk)
 
     os.makedirs(os.path.join(TARGET_MNT, "boot/efi"), exist_ok=True)
     fstab = os.path.join(TARGET_MNT, "etc/fstab")
