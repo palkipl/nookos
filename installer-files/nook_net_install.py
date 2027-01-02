@@ -20,8 +20,12 @@ import binascii, email.utils, hashlib, json, os, re, socket, ssl, struct, subpro
 MANIFEST_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/installer.json"
 WHOLE_OS_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/whole-os.json"
 STUB_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/stub.json"
+GRUB_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/grubaa64.efi"
+GRUB_SHA256 = "771201318be24f496ac812d7c03aab536c36ddc5e7ee14becbb58c311de7981e"
+GRUB_LOCAL_PATH = ""  # emulator tests point this at a local file
+BOOT_CLEANUP = False  # toggle, OFF by default; user taps it on
 LOG_SEND_URL = "https://nook.luminoai.pro/api/installer-logs"
-INSTALLER_VERSION = "stub16"
+INSTALLER_VERSION = "stub17"
 TTY = "/dev/tty1"
 WORK = "/run/nook-payload"
 
@@ -2283,6 +2287,7 @@ def _copy_attempt(disk, layout, manifest):
             stream_parts_to_tar(esp["parts"], ESP_MNT, esp["format"],
                                 91, 95, "Setting up startup", fat=True)
             _finish_target(disk, layout)
+            mirror_esp_alt(disk)
         finally:
             sh("sync")
             _run(["umount", ESP_MNT], timeout=120)
@@ -2299,39 +2304,185 @@ def parse_efibootmgr(text):
         if m: entries[m.group(1).upper()]=m.group(2)
     return entries
 
-def ensure_efi_boot_entry(disk):
-    """Point UEFI boot at the NVMe ESP so L4TLauncher loads
-    APP/extlinux instead of falling back to the recovery partition
-    ("failed to boot recovery 0 partition / Android image header
-    not seen", 2027-01-01). Fail-soft: log only, never fail install
-    (live env may have no efivars)."""
+def grub_cfg_text(partuuid):
+    """GRUB config on APP: boot the NookOS kernel directly,
+    bypassing L4TLauncher (stub17: selecting NookOS bounced
+    straight back to the boot selector on the real Jetson)."""
+    return (
+        "set timeout=3\n"
+        "set default=0\n"
+        "insmod part_gpt\ninsmod ext2\ninsmod fat\n"
+        "search --label APP --set=root\n"
+        "menuentry 'NookOS' {\n"
+        "  echo Starting NookOS\n"
+        "  linux /boot/Image root=PARTUUID=" + partuuid +
+        " rw rootwait rootfstype=ext4 console=ttyTCU0,115200"
+        " console=tty0 fbcon=map:0 net.ifnames=0 quiet splash\n"
+        "  initrd /boot/initrd\n"
+        "  devicetree /boot/dtb/"
+        "kernel_tegra234-p3768-0000+p3767-0005-nv-super.dtb\n"
+        "}\n")
+
+def download_grub():
+    """-> bytes of standalone GRUB arm64 EFI, sha-verified."""
+    if GRUB_LOCAL_PATH and os.path.isfile(GRUB_LOCAL_PATH):
+        data = open(GRUB_LOCAL_PATH, "rb").read()
+    else:
+        ctx = ssl_context()
+        with urllib.request.urlopen(GRUB_URL, timeout=120,
+                                    context=ctx) as r:
+            data = r.read()
+    if _sha256_bytes(data) != GRUB_SHA256:
+        raise CopyFail("The startup file download was damaged. "
+                       "Check the internet cable, then try again.",
+                       "grub sha256 mismatch")
+    log(f"grub ok {len(data)} bytes")
+    return data
+
+def install_grub_boot(partuuid):
+    """Write GRUB onto the mounted ESP + grub.cfg onto APP.
+    ESP EFI/BOOT/BOOTAA64.efi becomes GRUB too, so even the
+    generic SSD entry boots NookOS; the old L4TLauncher is
+    kept as L4TLauncher.efi."""
+    grub = download_grub()
+    boot_dir = os.path.join(ESP_MNT, "EFI/BOOT")
+    os.makedirs(boot_dir, exist_ok=True)
+    old = os.path.join(boot_dir, "BOOTAA64.efi")
+    keep = os.path.join(boot_dir, "L4TLauncher.efi")
+    if os.path.isfile(old) and not os.path.isfile(keep):
+        try:
+            with open(old, "rb") as f:
+                prev = f.read()
+            if _sha256_bytes(prev) != GRUB_SHA256:
+                with open(keep, "wb") as f:
+                    f.write(prev)
+                log("kept old BOOTAA64 as L4TLauncher.efi")
+        except OSError as e:
+            log(f"L4TLauncher keep: {e}")
+    for name in ("grubaa64.efi", "BOOTAA64.efi"):
+        with open(os.path.join(boot_dir, name), "wb") as f:
+            f.write(grub)
+    log("grub written to ESP EFI/BOOT")
+    grub_dir = os.path.join(TARGET_MNT, "boot/grub")
+    os.makedirs(grub_dir, exist_ok=True)
+    with open(os.path.join(grub_dir, "grub.cfg"), "w") as f:
+        f.write(grub_cfg_text(partuuid))
+    log("grub.cfg written on APP")
+
+
+def classify_boot_entries(entries, keep_partuuids):
+    """entries {num: line} -> (keep, delete) lists of nums.
+    User final direction 2027-01-02: installer deletes every
+    boot option except USB stick, NookOS, and the SSD, so it
+    never falls through to HTTP boot."""
+    keep, delete = [], []
+    for num, line in entries.items():
+        low = line.lower()
+        if ("nookos" in low or "nvme" in low or "usb" in low
+                or "sandisk" in low
+                or any(u and u.lower() in low
+                       for u in keep_partuuids)):
+            keep.append(num)
+        else:
+            delete.append(num)
+    return keep, delete
+
+def _efibootmgr(args):
+    r = subprocess.run(["efibootmgr"] + args, capture_output=True,
+                       text=True, timeout=60)
+    return r
+
+def ensure_efi_boot_entry(disk, layout=None):
+    """Fresh NookOS UEFI entry -> GRUB on the NVMe ESP, first
+    in BootOrder; delete every other boot option except the
+    SSD and USB stick (user final direction). Fail-soft."""
     try:
-        r=sh("command -v efibootmgr")
-        if r.returncode!=0:
+        r = sh("command -v efibootmgr")
+        if r.returncode != 0:
             log("efibootmgr missing; boot entry not set"); return
-        r=sh("efibootmgr -v 2>/dev/null")
+        r = _efibootmgr(["-v"])
         log(f"efibootmgr rc={r.returncode}")
-        if r.returncode!=0:
+        if r.returncode != 0:
             log("efivars unavailable; boot entry not set"); return
-        entries=parse_efibootmgr(r.stdout)
-        num=None
-        for n,line in entries.items():
-            if "NookOS" in line and "BOOTAA64" in line.upper():
-                num=n; break
-        if num is None:
-            r=sh(f"efibootmgr -c -d /dev/{disk} -p 10 -L NookOS "
-                 f"-l '\\EFI\\BOOT\\BOOTAA64.efi' 2>/dev/null")
-            log(f"efibootmgr create rc={r.returncode}")
-            entries=parse_efibootmgr(r.stdout)
-            for n,line in entries.items():
-                if "NookOS" in line:
-                    num=n; break
+        log("efibootmgr before: " + " | ".join(r.stdout.splitlines()))
+        entries = parse_efibootmgr(r.stdout)
+        # Delete stale NookOS entries first: after a GPT
+        # recreation their partition GUID no longer exists and
+        # selecting them bounces back to the boot selector.
+        for num, line in list(entries.items()):
+            if "NookOS" in line:
+                rr = _efibootmgr(["-b", num, "-B"])
+                log(f"deleted stale NookOS Boot{num} rc={rr.returncode}")
+                del entries[num]
+        r = _efibootmgr(["-c", "-d", f"/dev/{disk}", "-p", "10",
+                         "-L", "NookOS",
+                         "-l", "\\EFI\\BOOT\\grubaa64.efi"])
+        log(f"efibootmgr create rc={r.returncode} "
+            f"{(r.stderr or '').strip()[-200:]}")
+        entries = parse_efibootmgr(r.stdout)
+        num = None
+        for n, line in entries.items():
+            if "NookOS" in line:
+                num = n
+                log(f"NookOS entry Boot{n}: {line}")
+                if layout and layout.get(10):
+                    pu = layout[10]["partuuid"].lower()
+                    log("entry partuuid match: "
+                        + str(pu in line.lower()))
+                break
+        keep_uuids = []
+        if layout:
+            keep_uuids = [layout[n]["partuuid"]
+                          for n in (1, 10) if layout.get(n)]
+        keep, delete = classify_boot_entries(entries, keep_uuids)
+        log(f"boot cleanup toggle: {BOOT_CLEANUP}")
+        if not BOOT_CLEANUP:
+            delete = []
+        for n in delete:
+            if n == num:
+                continue
+            rr = _efibootmgr(["-b", n, "-B"])
+            log(f"deleted boot entry Boot{n} ({entries[n][:80]}) "
+                f"rc={rr.returncode}")
+        log(f"boot entries kept={keep} deleted={delete}")
         if num:
-            order=[num]+[n for n in entries if n!=num]
-            r=sh("efibootmgr -o "+",".join(order)+" 2>/dev/null")
-            log(f"efibootmgr BootOrder {num} first rc={r.returncode}")
+            if not BOOT_CLEANUP:
+                keep = list(entries)
+            ssd = [n for n in keep if n != num
+                   and ("nvme" in entries[n].lower()
+                        or any(u.lower() in entries[n].lower()
+                               for u in keep_uuids))]
+            usb = [n for n in keep if n != num and n not in ssd]
+            order = [num] + ssd + usb
+            r = _efibootmgr(["-o", ",".join(order)])
+            log(f"BootOrder {order} rc={r.returncode}")
+        r = _efibootmgr(["-v"])
+        log("efibootmgr after: " + " | ".join(r.stdout.splitlines()))
     except Exception as e:
         log(f"ensure_efi_boot_entry: {e}")
+
+def mirror_esp_alt(disk):
+    """Copy ESP contents to esp_alt p13 too (best effort)."""
+    try:
+        p13 = f"/dev/{disk}p13"
+        if not os.path.exists(p13):
+            return
+        sh(f"umount {p13} 2>/dev/null; true")
+        r = _run(["mkfs.vfat", "-F", "32", "-n", "EFI", p13])
+        if r.returncode != 0:
+            log("esp_alt mkfs failed"); return
+        os.makedirs("/run/nook-esp-alt", exist_ok=True)
+        r = _run(["mount", p13, "/run/nook-esp-alt"])
+        if r.returncode != 0:
+            log("esp_alt mount failed"); return
+        try:
+            sh(f"cp -r {ESP_MNT}/. /run/nook-esp-alt/ 2>/dev/null; true")
+            sh("sync")
+            log("esp_alt mirrored")
+        finally:
+            _run(["umount", "/run/nook-esp-alt"], timeout=120)
+    except Exception as e:
+        log(f"mirror_esp_alt: {e}")
 
 def _finish_target(disk, layout):
     """UUID fixups + machine-id reset on the mounted target."""
@@ -2404,7 +2555,8 @@ def _finish_target(disk, layout):
         log("extlinux also copied to ESP")
     except OSError as e:
         log(f"ESP extlinux copy: {e}")
-    ensure_efi_boot_entry(disk)
+    install_grub_boot(partuuid)
+    ensure_efi_boot_entry(disk, layout)
 
     os.makedirs(os.path.join(TARGET_MNT, "boot/efi"), exist_ok=True)
     fstab = os.path.join(TARGET_MNT, "etc/fstab")
@@ -2446,6 +2598,77 @@ def _reboot_now():
     sh("sync")
     os.system("sync; reboot -f || reboot")
     time.sleep(3600)  # never fall through to subiquity
+
+
+def detect_existing_nookos(disk, layout):
+    """True if p1 already holds an installed NookOS (so we can
+    repair startup without erasing/recopying everything)."""
+    if validate_partition_layout(layout):
+        return False
+    p1 = f"/dev/{disk}p1"
+    os.makedirs(TARGET_MNT, exist_ok=True)
+    sh(f"umount {TARGET_MNT} 2>/dev/null; true")
+    r = sh(f"mount -o ro {p1} {TARGET_MNT} 2>/dev/null")
+    if r.returncode != 0:
+        log("detect existing: p1 mount ro failed")
+        return False
+    try:
+        ok = (os.path.isfile(os.path.join(TARGET_MNT, "boot/Image"))
+              and os.path.isfile(os.path.join(
+                  TARGET_MNT, "etc/nookos/VERSION")))
+        log(f"detect existing NookOS: {ok}")
+        return ok
+    finally:
+        sh(f"umount {TARGET_MNT} 2>/dev/null; true")
+
+def repair_boot(disk, layout):
+    """Fix startup on an already-installed NookOS. No erase,
+    no recopy: rewrite extlinux/fstab/grub, fresh NookOS boot
+    entry, mirror esp_alt, reboot.
+    Never returns."""
+    global _FAIL_STAGE
+    _FAIL_STAGE = "fixing startup"
+    banner("Fixing startup",
+           "Keeping everything on the SSD. One moment.")
+    bar(10, "Fixing startup")
+    p1, p10 = f"/dev/{disk}p1", f"/dev/{disk}p10"
+    os.makedirs(TARGET_MNT, exist_ok=True)
+    os.makedirs(ESP_MNT, exist_ok=True)
+    for dev in (p1, p10):
+        sh(f"umount {dev} 2>/dev/null; true")
+    r = _run(["mount", "-o", "noatime", p1, TARGET_MNT])
+    if r.returncode != 0:
+        fail("The SSD could not be opened. Send logs to Rainier.",
+             "repair mount p1 failed")
+    try:
+        r = _run(["mount", p10, ESP_MNT])
+        if r.returncode != 0:
+            # ESP filesystem itself is broken: reformat ONLY the
+            # small startup partition, never the SSD data.
+            log("repair: ESP mount failed, reformatting p10 only")
+            r = _run(["mkfs.vfat", "-F", "32", "-n", "EFI", p10])
+            r = _run(["mount", p10, ESP_MNT])
+            if r.returncode != 0:
+                fail("Startup could not be fixed. "
+                     "Send logs to Rainier.",
+                     "repair mount p10 failed after mkfs")
+        try:
+            bar(50, "Fixing startup")
+            _finish_target(disk, layout)
+            mirror_esp_alt(disk)
+        except CopyFail as e:
+            fail(e.plain, e.detail)
+        finally:
+            sh("sync")
+            _run(["umount", ESP_MNT], timeout=120)
+    finally:
+        sh("sync")
+        _run(["umount", TARGET_MNT], timeout=120)
+    banner("Startup fixed",
+           "Pull the USB stick out. Restarting into NookOS now.")
+    bar(100, "Startup fixed")
+    time.sleep(3)
+    _reboot_now()
 
 def copy_install(disk, raw_manifest):
     """Whole-OS copy mode. Never returns: reboots on success,
@@ -3048,20 +3271,32 @@ def gui_welcome():
             break
     GUI.buttons = []
 
+
+def _cleanup_button():
+    return ("cleanup",
+            "Clean up boot menu: " + ("ON" if BOOT_CLEANUP else "OFF"),
+            _C_TEAL if BOOT_CLEANUP else _C_MUTED)
+
 def gui_confirm_erase(size, name):
     """True = erase and install, False = cancelled."""
     GUI.set_screen("Install NookOS on this SSD?",
                    f"Found inside your Nook: {size} SSD ({name})")
     GUI.lines = ["Everything on that SSD will be erased.",
-                 "The USB stick you booted from will not be touched."]
-    GUI.buttons = [("cancel", "Cancel", _C_MUTED),
-                   ("erase", "Erase and install", _C_RED)]
+                 "Clean up boot menu removes other boot options,",
+                 "keeping only NookOS, the SSD and this USB stick."]
     GUI.footer = "Tap Erase and install only if you are sure"
-    GUI.draw()
     while True:
+        GUI.buttons = [("cancel", "Cancel", _C_MUTED),
+                       _cleanup_button(),
+                       ("erase", "Erase and install", _C_RED)]
+        GUI.draw()
         ev = GUI.wait_event()
         if ev[0] == "tap":
             hid = GUI.hit_id(ev[1], ev[2])
+            if hid == "cleanup":
+                globals().__setitem__("BOOT_CLEANUP", not BOOT_CLEANUP)
+                log(f"boot cleanup toggle -> {BOOT_CLEANUP}")
+                continue
             if hid in ("erase", "cancel"):
                 GUI.buttons = []
                 return hid == "erase"
@@ -3072,6 +3307,39 @@ def gui_confirm_erase(size, name):
             GUI.buttons = []
             return False
 
+
+
+def gui_repair_or_erase(size, name):
+    """'repair' = fix startup keep everything, 'erase' = reinstall,
+    None = cancelled."""
+    GUI.set_screen("NookOS is already on this SSD",
+                   f"Found inside your Nook: {size} SSD ({name})")
+    GUI.lines = ["Fix startup keeps everything and just repairs",
+                 "the boot menu. Erase installs NookOS again.",
+                 "Clean up boot menu removes other boot options."]
+    GUI.footer = "Tap Fix startup to keep everything"
+    while True:
+        GUI.buttons = [("cancel", "Cancel", _C_MUTED),
+                       _cleanup_button(),
+                       ("erase", "Erase and reinstall", _C_RED),
+                       ("repair", "Fix startup", _C_TEAL)]
+        GUI.draw()
+        ev = GUI.wait_event()
+        if ev[0] == "tap":
+            hid = GUI.hit_id(ev[1], ev[2])
+            if hid == "cleanup":
+                globals().__setitem__("BOOT_CLEANUP", not BOOT_CLEANUP)
+                log(f"boot cleanup toggle -> {BOOT_CLEANUP}")
+                continue
+            if hid in ("repair", "erase", "cancel"):
+                GUI.buttons = []
+                return None if hid == "cancel" else hid
+        if ev == ("key", "enter"):
+            GUI.buttons = []
+            return "repair"
+        if ev == ("key", "esc"):
+            GUI.buttons = []
+            return None
 
 # ---------- flash-once stub: fetch newest installer code ----------
 # The USB stick is flashed ONCE. Every boot, after connecting
@@ -3233,6 +3501,30 @@ def main():
         # + download preflight, copy_install recreates it.
         log("layout will be recreated after confirm: "
             + "; ".join(_problems[:4]))
+    existing = detect_existing_nookos(name, _layout)
+    if existing and GUI is not None:
+        try:
+            choice = gui_repair_or_erase(size, name)
+        except Exception as e:
+            _gui_fail_off(f"repair choice {e}")
+            choice = None
+        if choice is None and GUI is not None:
+            GUI.set_screen("Cancelled",
+                           "Nothing was changed. Turn the Nook off, "
+                           "or turn it off and on to start again.")
+            sys.exit(1)
+        if choice == "repair":
+            connect_network()
+            repair_boot(name, _layout)
+            fail("Fixing startup stopped. Send logs to Rainier.",
+                 "repair_boot returned unexpectedly")
+    elif existing and GUI is None:
+        banner("NookOS is already on this SSD",
+               "Fixing startup and keeping everything.")
+        connect_network()
+        repair_boot(name, _layout)
+        fail("Fixing startup stopped. Send logs to Rainier.",
+             "repair_boot returned unexpectedly")
     if GUI is not None:
         try:
             confirmed = gui_confirm_erase(size, name)
