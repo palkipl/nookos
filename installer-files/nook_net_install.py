@@ -15,13 +15,13 @@ Flow (plain words on screen, no code/terminal text for the user):
 Never targets the USB stick: install target is the NVMe only, and we
 refuse to continue if no NVMe is found.
 """
-import email.utils, hashlib, json, os, re, socket, ssl, struct, subprocess, sys, time, urllib.request
+import binascii, email.utils, hashlib, json, os, re, socket, ssl, struct, subprocess, sys, time, urllib.request, uuid
 
 MANIFEST_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/installer.json"
 WHOLE_OS_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/whole-os.json"
 STUB_URL = "https://raw.githubusercontent.com/palkipl/nookos/main/stub.json"
 LOG_SEND_URL = "https://nook.luminoai.pro/api/installer-logs"
-INSTALLER_VERSION = "stub13"
+INSTALLER_VERSION = "stub16"
 TTY = "/dev/tty1"
 WORK = "/run/nook-payload"
 
@@ -1912,10 +1912,28 @@ def rewrite_grub_cfg(text, root_uuid, partuuid):
                   "root=PARTUUID=" + partuuid, text)
     return text
 
-def read_partition_layout(disk):
+def _rescan_partitions(disk):
+    for cmd in (f"partprobe /dev/{disk} 2>/dev/null",
+                f"blockdev --rereadpt /dev/{disk} 2>/dev/null",
+                "udevadm settle --timeout=10 2>/dev/null"):
+        r = sh(cmd + "; true")
+        log(f"rescan {cmd.split()[0]} rc={r.returncode}")
+    time.sleep(1)
+
+def read_partition_layout(disk, rescan=False):
+    if rescan:
+        _rescan_partitions(disk)
     r = sh(f"lsblk -J -b -o NAME,PARTN,PARTLABEL,PARTUUID,SIZE,TYPE "
            f"/dev/{disk} 2>/dev/null")
     log(f"layout lsblk rc={r.returncode}")
+    if not r.stdout.strip() or '"children"' not in r.stdout:
+        # ZJGWPY: disk found, zero partitions seen. Log raw state so
+        # the next log shows whether GPT is gone or just unprobed.
+        log("layout raw lsblk: " + (r.stdout.strip()[:600] or "(empty)"))
+        rr = sh("cat /proc/partitions 2>/dev/null")
+        log("proc partitions: " + " | ".join(rr.stdout.splitlines()[:25]))
+        rr = sh(f"blkid /dev/{disk} 2>/dev/null; true")
+        log("blkid disk: " + (rr.stdout.strip() or "(none)"))
     if r.returncode == 0 and r.stdout.strip():
         try:
             layout = parse_lsblk_layout(r.stdout)
@@ -1942,6 +1960,139 @@ def read_partition_layout(disk):
             pass
         layout[num] = entry
     return layout
+
+
+# L4T partition specs (label, size bytes) p2..p15, from the real
+# SSD layout in log XR7C3C. p1 APP takes everything else.
+_L4T_SMALL = [
+    (2, "A_kernel", 134217728), (3, "A_kernel-dtb", 786432),
+    (4, "reserved_for_chain_A_user", 33161216),
+    (5, "B_kernel", 134217728), (6, "B_kernel-dtb", 786432),
+    (7, "reserved_for_chain_B_user", 33161216),
+    (8, "recovery", 104857600), (9, "recovery-dtb", 524288),
+    (10, "esp", 67108864), (11, "recovery_alt", 104857600),
+    (12, "recovery-dtb_alt", 524288), (13, "esp_alt", 67108864),
+    (14, "UDA", 419430400), (15, "reserved", 502792192),
+]
+_GPT_ESP = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+_GPT_LINUX = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+_GPT_BASIC = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
+
+def plan_l4t_layout(disk_size, sector=512):
+    """-> [(num,label,start_lba,end_lba,type_guid,partuuid)].
+    Pure math, no I/O: p1 APP first (rest of disk), then p2..p15
+    at the end, 1 MiB aligned. Raises ValueError if disk too small."""
+    align = 1048576 // sector
+    total = disk_size // sector
+    # GPT: protective MBR + header + 32 entry sectors at each end.
+    first_usable = 34
+    last_usable = total - 34
+    small = []
+    for num, label, size in _L4T_SMALL:
+        sectors = -(-size // sector)
+        sectors = -(-sectors // align) * align
+        small.append((num, label, sectors))
+    small_total = sum(x[2] for x in small)
+    app_start = align
+    app_sectors = (last_usable + 1 - small_total) - app_start
+    app_sectors = app_sectors // align * align
+    if app_sectors * sector < 8 * 1024**3:
+        raise ValueError(f"disk too small: {disk_size}")
+    parts = [(1, "APP", app_start, app_start + app_sectors - 1,
+              _GPT_LINUX, str(uuid.uuid4()))]
+    cur = app_start + app_sectors
+    for num, label, sectors in small:
+        typ = _GPT_ESP if num in (10, 13) else _GPT_BASIC
+        parts.append((num, label, cur, cur + sectors - 1, typ,
+                      str(uuid.uuid4())))
+        cur += sectors
+    if cur - 1 > last_usable:
+        raise ValueError("layout overflows disk")
+    return parts
+
+def _gpt_bytes(parts, disk_size, sector=512):
+    """-> (head_bytes, tail_bytes, tail_offset): protective MBR +
+    GPT header/entries, and backup entries/header. Pure python so
+    we never depend on sfdisk/sgdisk existing in the live env."""
+    total = disk_size // sector
+    entries = b""
+    for num in range(1, 129):
+        match = [x for x in parts if x[0] == num]
+        if not match:
+            entries += b"\0" * 128
+            continue
+        _, label, start, end, typ, puuid = match[0]
+        name = label.encode("utf-16-le")[:72].ljust(72, b"\0")
+        entries += (uuid.UUID(typ).bytes_le + uuid.UUID(puuid).bytes_le
+                    + struct.pack("<QQQ", start, end, 0) + name)
+    entries_crc = binascii.crc32(entries) & 0xFFFFFFFF
+    disk_guid = uuid.uuid4().bytes_le
+    def header(current, backup, entries_lba):
+        h = struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x00010000,
+                        92, 0, 0, current, backup, 34, total - 34,
+                        disk_guid, entries_lba, 128, 128, entries_crc)
+        crc = binascii.crc32(h) & 0xFFFFFFFF
+        h = h[:16] + struct.pack("<I", crc) + h[20:]
+        return h.ljust(sector, b"\0")
+    mbr = bytearray(sector)
+    mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\0\x02\0", 0xEE,
+                               b"\xff\xff\xff", 1,
+                               min(total - 1, 0xFFFFFFFF))
+    mbr[510:512] = b"\x55\xaa"
+    head = bytes(mbr) + header(1, total - 1, 2) + entries
+    tail = entries + header(total - 1, 1, total - 33)
+    return head, tail, (total - 33) * sector
+
+def create_l4t_layout(disk, dev=None):
+    """Recreate the L4T GPT layout on /dev/<disk> (log ZJGWPY: the
+    SSD's partition table was gone, installer refused). Only ever
+    called after erase confirmation + download preflight.
+    Returns the new layout dict. Raises CopyFail on any problem.
+    dev override = file-backed fake drive for emulator tests."""
+    dev = dev or f"/dev/{disk}"
+    if dev.startswith("/dev/"):
+        for num in _L4T_PARTS:
+            sh(f"umount {dev}p{num} 2>/dev/null; true")
+    r = sh(f"blockdev --getsize64 {dev} 2>/dev/null")
+    try:
+        disk_size = int(r.stdout.strip())
+    except ValueError:
+        disk_size = 0
+    if disk_size <= 0:
+        try:
+            with open(dev, "rb") as f:
+                disk_size = f.seek(0, 2)
+        except OSError:
+            disk_size = 0
+    log(f"create layout: {dev} size={disk_size}")
+    try:
+        parts = plan_l4t_layout(disk_size)
+    except ValueError as e:
+        raise CopyFail("This SSD is too small for NookOS.", str(e))
+    head, tail, tail_off = _gpt_bytes(parts, disk_size)
+    try:
+        with open(dev, "r+b") as f:
+            f.seek(0); f.write(head)
+            f.seek(tail_off); f.write(tail)
+            f.flush(); os.fsync(f.fileno())
+    except OSError as e:
+        raise CopyFail("The SSD could not be set up. Turn the Nook "
+                       "off and on to try again.", f"gpt write {e}")
+    log("create layout: GPT written, rescanning")
+    if not dev.startswith("/dev/"):
+        return {num: {"name": f"{disk}p{num}", "partlabel": label,
+                      "partuuid": puuid,
+                      "size": (end - start + 1) * 512}
+                for num, label, start, end, typ, puuid in parts}
+    for attempt in range(5):
+        layout = read_partition_layout(disk, rescan=True)
+        log(f"create layout attempt {attempt + 1}: "
+            + json.dumps(layout, sort_keys=True)[:400])
+        if not validate_partition_layout(layout):
+            return layout
+        time.sleep(2)
+    raise CopyFail("The SSD could not be set up. Send logs to "
+                   "Rainier.", "layout still invalid after GPT write")
 
 def _run(argv, timeout=600):
     """Run a command, log it (never shown), return CompletedProcess."""
@@ -2318,10 +2469,25 @@ def copy_install(disk, raw_manifest):
         if r.returncode != 0:
             fail("This installer stick is missing a tool it needs. "
                  "Send logs to Rainier.", f"missing {tool}")
-    layout = read_partition_layout(disk)
+    layout = read_partition_layout(disk, rescan=True)
     log("layout: " + json.dumps(layout, sort_keys=True))
     problems = validate_partition_layout(layout)
     root, esp = manifest["rootfs"], manifest["esp"]
+    ensure_dns()
+    preflight_parts(manifest)  # before anything erased: XR7C3C
+    if problems:
+        # ZJGWPY: partition table gone entirely. Erase was already
+        # confirmed and the download is proven reachable, so
+        # recreate the L4T layout instead of refusing.
+        log("layout invalid (" + "; ".join(problems[:4])
+            + "); recreating")
+        banner("Setting up the SSD",
+               "Preparing it for NookOS.")
+        try:
+            layout = create_l4t_layout(disk)
+        except CopyFail as e:
+            fail(e.plain, e.detail)
+        problems = validate_partition_layout(layout)
     if not problems:
         if root["uncompressed_size"] > layout[1]["size"] * 0.95:
             problems.append(
@@ -2332,13 +2498,9 @@ def copy_install(disk, raw_manifest):
                 f"esp {esp['uncompressed_size']} does not fit "
                 f"p10 {layout[10]['size']}")
     if problems:
-        # Nothing erased, nothing created: this SSD does not have
-        # the layout NookOS needs.
         fail("This SSD is not set up the way NookOS needs, so "
              "nothing was erased. Send logs to Rainier.",
              "; ".join(problems))
-    ensure_dns()
-    preflight_parts(manifest)  # before any mkfs: XR7C3C
     last = None
     for attempt in range(3):
         try:
@@ -3063,13 +3225,14 @@ def main():
     # Copy mode needs the existing L4T layout (p1 APP, p10 esp,
     # p2-p9/p11-p15 preserved). Check before asking to erase;
     # copy_install re-checks (with sizes) before formatting.
-    _layout = read_partition_layout(name)
+    _layout = read_partition_layout(name, rescan=True)
     log("layout (pre-confirm): " + json.dumps(_layout, sort_keys=True))
     _problems = validate_partition_layout(_layout)
     if _problems:
-        fail("This SSD is not set up the way NookOS needs, so "
-             "nothing was erased. Send logs to Rainier.",
-             "; ".join(_problems))
+        # ZJGWPY: layout gone. Not fatal: after erase confirmation
+        # + download preflight, copy_install recreates it.
+        log("layout will be recreated after confirm: "
+            + "; ".join(_problems[:4]))
     if GUI is not None:
         try:
             confirmed = gui_confirm_erase(size, name)
