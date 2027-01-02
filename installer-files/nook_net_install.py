@@ -25,7 +25,7 @@ GRUB_SHA256 = "771201318be24f496ac812d7c03aab536c36ddc5e7ee14becbb58c311de7981e"
 GRUB_LOCAL_PATH = ""  # emulator tests point this at a local file
 BOOT_CLEANUP = False  # toggle, OFF by default; user taps it on
 LOG_SEND_URL = "https://nook.luminoai.pro/api/installer-logs"
-INSTALLER_VERSION = "stub17"
+INSTALLER_VERSION = "stub18"
 TTY = "/dev/tty1"
 WORK = "/run/nook-payload"
 
@@ -2370,6 +2370,37 @@ def install_grub_boot(partuuid):
     log("grub.cfg written on APP")
 
 
+def _norm_label(line):
+    return re.sub(r"[^a-z0-9]", "", line.lower())
+
+def is_nookos_entry(line):
+    """Old NookOS boot option, any spelling: NookOS / Nook OS /
+    nookos / NOOKOS, or a loader path naming Nook/GRUB-on-Nook."""
+    low = line.lower()
+    return ("nookos" in _norm_label(line)
+            or "grubaa64" in low or "l4tlauncher" in low)
+
+def is_stale_nookos_entry(line, keep_partuuids):
+    """An old NookOS entry: named NookOS (any case/spacing), or
+    pointing at the fallback/GRUB loader on a partition GUID
+    that is NOT the current SSD ESP (old ESP after a GPT
+    recreation) and is not the USB stick / SD card."""
+    if is_nookos_entry(line):
+        return True
+    low = line.lower()
+    if any(k in low for k in ("usb", "sandisk", "sd card",
+                              "mmc", "http", "pxe", "network")):
+        return False
+    if not any(p in low for p in ("\\efi\\boot\\bootaa64.efi",
+                                  "\\efi\\boot\\grubaa64.efi",
+                                  "/efi/boot/bootaa64.efi")):
+        return False
+    guids = re.findall(r"gpt,([0-9a-f-]{8,})", low)
+    if not guids:
+        return False
+    keep = [u.lower() for u in keep_partuuids if u]
+    return not any(g in keep for g in guids)
+
 def classify_boot_entries(entries, keep_partuuids):
     """entries {num: line} -> (keep, delete) lists of nums.
     User final direction 2027-01-02: installer deletes every
@@ -2378,8 +2409,8 @@ def classify_boot_entries(entries, keep_partuuids):
     keep, delete = [], []
     for num, line in entries.items():
         low = line.lower()
-        if ("nookos" in low or "nvme" in low or "usb" in low
-                or "sandisk" in low
+        if ("nookos" in _norm_label(line) or "nvme" in low
+                or "usb" in low or "sandisk" in low
                 or any(u and u.lower() in low
                        for u in keep_partuuids)):
             keep.append(num)
@@ -2405,35 +2436,66 @@ def ensure_efi_boot_entry(disk, layout=None):
         if r.returncode != 0:
             log("efivars unavailable; boot entry not set"); return
         log("efibootmgr before: " + " | ".join(r.stdout.splitlines()))
-        entries = parse_efibootmgr(r.stdout)
-        # Delete stale NookOS entries first: after a GPT
-        # recreation their partition GUID no longer exists and
-        # selecting them bounces back to the boot selector.
-        for num, line in list(entries.items()):
-            if "NookOS" in line:
+        keep_uuids = []
+        if layout:
+            keep_uuids = [layout[n]["partuuid"]
+                          for n in (1, 10, 13) if layout.get(n)]
+        # ALWAYS remove the OLD NookOS boot option(s) first --
+        # both Fix startup and full install, regardless of the
+        # Clean-up toggle (user 2027-01-02). Any spelling
+        # (NookOS/Nook OS/nookos) and entries pointing at an
+        # old ESP GUID. Verify by re-listing; retry survivors.
+        for attempt in range(2):
+            entries = parse_efibootmgr(_efibootmgr(["-v"]).stdout)
+            stale = [n for n, line in entries.items()
+                     if is_stale_nookos_entry(line, keep_uuids)]
+            if not stale:
+                break
+            for num in stale:
                 rr = _efibootmgr(["-b", num, "-B"])
-                log(f"deleted stale NookOS Boot{num} rc={rr.returncode}")
-                del entries[num]
+                log(f"deleted old NookOS Boot{num} "
+                    f"({entries[num][:80]}) rc={rr.returncode}")
+        entries = parse_efibootmgr(_efibootmgr(["-v"]).stdout)
+        survivors = [n for n, line in entries.items()
+                     if is_stale_nookos_entry(line, keep_uuids)]
+        log(f"old NookOS entries remaining: {survivors}")
+        # A stale BootNext would override BootOrder once.
+        rr = _efibootmgr(["-N"])
+        log(f"cleared BootNext rc={rr.returncode}")
         r = _efibootmgr(["-c", "-d", f"/dev/{disk}", "-p", "10",
                          "-L", "NookOS",
                          "-l", "\\EFI\\BOOT\\grubaa64.efi"])
         log(f"efibootmgr create rc={r.returncode} "
             f"{(r.stderr or '').strip()[-200:]}")
-        entries = parse_efibootmgr(r.stdout)
+        entries = parse_efibootmgr(
+            _efibootmgr(["-v"]).stdout or r.stdout)
+        # Pick the FRESH entry: current ESP GUID + GRUB loader.
+        # Never the first NookOS-looking line (could be a stale
+        # survivor). Delete any other NookOS entry again so
+        # exactly one remains.
+        esp_pu = (layout[10]["partuuid"].lower()
+                  if layout and layout.get(10) else "")
         num = None
         for n, line in entries.items():
-            if "NookOS" in line:
+            low = line.lower()
+            if (is_nookos_entry(line) and "grubaa64" in low
+                    and (not esp_pu or esp_pu in low)):
                 num = n
-                log(f"NookOS entry Boot{n}: {line}")
-                if layout and layout.get(10):
-                    pu = layout[10]["partuuid"].lower()
-                    log("entry partuuid match: "
-                        + str(pu in line.lower()))
                 break
-        keep_uuids = []
-        if layout:
-            keep_uuids = [layout[n]["partuuid"]
-                          for n in (1, 10) if layout.get(n)]
+        if num is None:
+            for n, line in entries.items():
+                if is_nookos_entry(line) and n not in survivors:
+                    num = n
+                    break
+        if num:
+            log(f"fresh NookOS entry Boot{num}: {entries[num]}")
+            for n, line in list(entries.items()):
+                if n != num and is_stale_nookos_entry(
+                        line, keep_uuids):
+                    rr = _efibootmgr(["-b", n, "-B"])
+                    log(f"deleted duplicate old NookOS Boot{n} "
+                        f"rc={rr.returncode}")
+                    del entries[n]
         keep, delete = classify_boot_entries(entries, keep_uuids)
         log(f"boot cleanup toggle: {BOOT_CLEANUP}")
         if not BOOT_CLEANUP:

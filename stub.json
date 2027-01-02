@@ -3,8 +3,8 @@
   "files": [
     {
       "file": "nook_net_install.py",
-      "sha256": "bd6fba3a03d0c312e43cb17a738286fceb0be1d54c705a8a05158640d8b90f99",
-      "size": 170430,
+      "sha256": "6c8d0cbcd91509826ec73a847c504cd2579cccf7925320a0040e71e7d4915f67",
+      "size": 173242,
       "url": "https://raw.githubusercontent.com/palkipl/nookos/main/installer-files/nook_net_install.py"
     },
     {
@@ -21,5 +21,5 @@
     }
   ],
   "notes": "Flash-once stub: newest installer (whole-OS copy mode), fetched over cable/Ethernet only.",
-  "version": "12.1.0-stub17"
+  "version": "12.1.0-stub18"
 }
